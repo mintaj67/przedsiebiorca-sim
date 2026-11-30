@@ -37,6 +37,8 @@ import {
   formatCompanyName,
 } from '../engine/activityHelper';
 import type { TurnActionTarget } from '../engine/types';
+import { DEBUG_MINIGAMES, MinigameHost } from './minigames/registry';
+import type { MinigameId } from './minigames/types';
 
 type ActiveView =
   | 'main'
@@ -117,6 +119,7 @@ export function Dashboard() {
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [showOptions, setShowOptions] = useState(false);
   const [showDebugMinigames, setShowDebugMinigames] = useState(false);
+  const [activeMinigame, setActiveMinigame] = useState<MinigameId | null>(null);
   const [turnBarExpanded, setTurnBarExpanded] = useState(false);
 
   if (!state) return <div className="p-8">Ładowanie...</div>;
@@ -128,6 +131,15 @@ export function Dashboard() {
   if (state.pendingEvents.length > 0) return <EventScreen />;
   if (state.activeCombat) return <CombatScreen />;
   if (state.activeChase) return <ChaseScreen />;
+
+  if (activeMinigame) {
+  return (
+    <MinigameHost
+      id={activeMinigame}
+      onClose={() => setActiveMinigame(null)}
+      />
+    );
+  }
 
   if (state.gameOver) {
     return (
@@ -536,6 +548,18 @@ export function Dashboard() {
                     >
                       🚗 Pościg mafii
                     </button>
+                    {DEBUG_MINIGAMES.map((mg) => (
+                      <button
+                        key={mg.id}
+                        onClick={() => {
+                          setShowDebugMinigames(false);
+                          setActiveMinigame(mg.id);
+                        }}
+                        className="text-xs bg-white border border-amber-300 px-2.5 py-1 hover:bg-amber-100"
+                      >
+                        {mg.label}
+                      </button>
+                    ))}
                   </div>
                 )}
               </div>
