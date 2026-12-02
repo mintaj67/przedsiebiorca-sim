@@ -1,6 +1,7 @@
 import type {
   GameState,
   ContractType,
+  ScoutType,
   Pace,
   EventEffects,
   CompanySize,
@@ -27,6 +28,7 @@ import {
   ACTIVITY_CHANGE_COOLDOWN,
   BANKRUPT_EMERGENCY_LOAN,
   WORKER_CONFIG,
+  SCOUT_CONFIG,
   COMPANY_EXPANSION_CONFIG,
   BRANCH_COST,
   MAX_NEWS,
@@ -72,6 +74,11 @@ const CONTRACT_LABELS: Record<ContractType, string> = {
   bezUmowy: 'bez umowy',
   zlecenie: 'umowa zlecenie',
   uop: 'umowa o pracę',
+};
+
+const SCOUT_LABELS: Record<ScoutType, string> = {
+  sales: 'scout sprzedażowy',
+  product: 'scout produktowy',
 };
 
 const AD_LABELS: Record<'radio' | 'tv' | 'internet', string> = {
@@ -216,6 +223,94 @@ export function applyHire(state: GameState, contract: ContractType, delta: numbe
       icon: '👥',
       category: 'Pracownicy',
       text: `Zwolniono ${fired} os. (${CONTRACT_LABELS[contract]}).`,
+      target: 'employees',
+    });
+
+    return s;
+  }
+
+  return state;
+}
+
+export function applyHireScout(state: GameState, scoutType: ScoutType, delta: number): GameState {
+  const scouts = state.company.scouts ?? { sales: 0, product: 0 };
+  const current = scouts[scoutType] ?? 0;
+  const pendingForType = (state.pendingScoutHires ?? [])
+    .filter(h => h.scoutType === scoutType)
+    .reduce((sum, h) => sum + h.count, 0);
+
+  if (delta > 0) {
+    const maxAllowed = SCOUT_CONFIG[scoutType].maxCount;
+    const freeSlots = Math.max(0, maxAllowed - (current + pendingForType));
+    const toHire = Math.min(delta, freeSlots);
+    if (toHire <= 0) return state;
+
+    const s = captureUndoSnapshot(state);
+    if (!s.company.scouts) s.company.scouts = { sales: 0, product: 0 };
+    const nextIdx = (s.pendingScoutHires ?? []).length;
+    s.pendingScoutHires = [
+      ...(s.pendingScoutHires ?? []),
+      {
+        id: `scout_hire_${s.turn}_${nextIdx}_${scoutType}`,
+        scoutType,
+        count: toHire,
+        hiredOnTurn: s.turn,
+      },
+    ];
+
+    recordTurnAction(s, {
+      icon: '🕵️',
+      category: 'Scouci',
+      text: `Zakontraktowano +${toHire} os. (${SCOUT_LABELS[scoutType]}) — rozpoczną pracę w kolejnej turze.`,
+      target: 'employees',
+    });
+
+    return s;
+  }
+
+  if (delta < 0) {
+    const fireWant = Math.abs(delta);
+
+    // Najpierw anulujemy zakontraktowanych jeszcze nieobecnych scoutów
+    if (pendingForType > 0) {
+      const s = captureUndoSnapshot(state);
+      let leftToCancel = Math.min(fireWant, pendingForType);
+      const cancelled = leftToCancel;
+      const nextPending = [];
+      for (const h of s.pendingScoutHires ?? []) {
+        if (h.scoutType === scoutType && leftToCancel > 0) {
+          const take = Math.min(h.count, leftToCancel);
+          leftToCancel -= take;
+          if (h.count - take > 0) {
+            nextPending.push({ ...h, count: h.count - take });
+          }
+        } else {
+          nextPending.push(h);
+        }
+      }
+      s.pendingScoutHires = nextPending;
+
+      recordTurnAction(s, {
+        icon: '🕵️',
+        category: 'Scouci',
+        text: `Anulowano zakontraktowanie ${cancelled} os. (${SCOUT_LABELS[scoutType]}).`,
+        target: 'employees',
+      });
+      return s;
+    }
+
+    const newCount = Math.max(0, current - fireWant);
+    const fired = current - newCount;
+    if (fired <= 0) return state;
+
+    const s = captureUndoSnapshot(state);
+    if (!s.company.scouts) s.company.scouts = { sales: 0, product: 0 };
+    s.company.scouts[scoutType] = newCount;
+
+    recordTurnAction(s, {
+      icon: '🕵️',
+      category: 'Scouci',
+      text: `Zwolniono ${fired} os. (${SCOUT_LABELS[scoutType]}).`,
       target: 'employees',
     });
 
@@ -685,7 +780,19 @@ export function buyGoods(
     });
   }
 
-  const resId = `item__${offer.productId}__q${offer.quality}`;
+  // Dla worków „kot w worku” jakość (1–10) losuje się w momencie zakupu
+  let finalQuality = Math.max(1, Math.min(10, offer.quality || 1));
+  if (offer.isMysteryBag) {
+    const qMin = offer.qualityRange?.[0] ?? 1;
+    const qMax = offer.qualityRange?.[1] ?? 10;
+    const bagRng = makeRng(
+      `${s.seed}:mystery-bag:${offer.offerKey}`,
+      s.turn * 101 + (s.tradeBoughtThisTurn ?? 0) * 7 + amount
+    );
+    finalQuality = bagRng.int(qMin, qMax);
+  }
+
+  const resId = `item__${offer.productId}__q${finalQuality}`;
   s.company.resources[resId] = (s.company.resources[resId] || 0) + amount;
   s.tradeBoughtThisTurn = (s.tradeBoughtThisTurn ?? 0) + amount;
 
@@ -695,10 +802,12 @@ export function buyGoods(
       (s.tradeOfferPurchasedThisTurn[offer.offerKey] ?? 0) + amount;
   }
 
+  const mysteryNote = offer.isMysteryBag ? ` — wylosowana jakość: ${finalQuality}/10!` : '';
+
   recordTurnAction(s, {
-    icon: '🛒',
+    icon: offer.isMysteryBag ? '🎒' : '🛒',
     category: 'Handel',
-    text: `Kupiono ${amount} szt. "${offer.name}" (${supplier.name}) za ${formatMoney(finalPrice, s)}${allianceDiscount > 0 ? ` (rabat sojuszniczy -${Math.round(allianceDiscount * 100)}%)` : ''}${installments > 1 ? ` w ${installments} ratach` : ''}.`,
+    text: `Kupiono ${amount} szt. "${offer.name}" (${supplier.name}) za ${formatMoney(finalPrice, s)}${allianceDiscount > 0 ? ` (rabat sojuszniczy -${Math.round(allianceDiscount * 100)}%)` : ''}${installments > 1 ? ` w ${installments} ratach` : ''}${mysteryNote}`,
     target: 'buy',
   });
 

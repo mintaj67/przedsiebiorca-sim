@@ -1,4 +1,126 @@
 {
+  "handel_odziez": {
+    "_todoDemand": "PRZYPOMNIENIE: Obecnie popyt losowany jest co turę. Docelowo zastąpić sezonowością (Q1-Q4), koniunkturą i wydarzeniami.",
+    "suppliers": [
+      { "id": "odz_wschod_podejrzany", "name": "Podejrzany mężczyzna ze wschodu", "tier": "slaba", "qualityLabel": "Jakość słaba", "req": { "maxRep": 35 } },
+      { "id": "odz_przemytnik", "name": "Przemytnik", "tier": "slaba", "qualityLabel": "Jakość słaba", "req": { "maxRep": 35 } },
+      { "id": "odz_import_wschod", "name": "Import ze Wschodu", "tier": "slaba", "qualityLabel": "Jakość słaba" },
+      { "id": "odz_lump", "name": "Lumpeks Lump", "tier": "slaba", "qualityLabel": "Jakość słaba" },
+      { "id": "odz_syfeks", "name": "Lumpeks Syfeks", "tier": "slaba", "qualityLabel": "Jakość słaba" },
+      { "id": "odz_szmelc", "name": "Lumpeks Szmelc z Ulicy", "tier": "slaba", "qualityLabel": "Jakość słaba" },
+      { "id": "odz_pierdowice", "name": "Jarmark w Pierdowicach", "tier": "slaba", "qualityLabel": "Jakość słaba" },
+
+      { "id": "odz_nrd", "name": "Import z byłego NRD", "tier": "solidna", "qualityLabel": "Jakość solidna" },
+      { "id": "odz_czechoslowacja", "name": "Import z Czechosłowacji", "tier": "solidna", "qualityLabel": "Jakość solidna" },
+      { "id": "odz_balkany", "name": "Import z Bałkanów", "tier": "solidna", "qualityLabel": "Jakość solidna" },
+      { "id": "odz_tani_armani", "name": "Lumpeks Tani Armani", "tier": "solidna", "qualityLabel": "Jakość solidna" },
+      { "id": "odz_szmatex", "name": "Lumpeks Szmatex", "tier": "solidna", "qualityLabel": "Jakość solidna" },
+
+      { "id": "odz_usa_uk", "name": "Import z USA/UK", "tier": "wysoka", "qualityLabel": "Wysoka półka", "req": { "minRep": 60 } },
+      { "id": "odz_dystrybutor", "name": "Oryginalny dystrybutor marki", "tier": "wysoka", "qualityLabel": "Wysoka półka", "req": { "minRep": 60 } },
+      { "id": "odz_luksus", "name": "Lumpeks Luksus", "tier": "wysoka", "qualityLabel": "Wysoka półka", "req": { "minRep": 60 } },
+      { "id": "odz_prestiz", "name": "Lumpeks Prestiż", "tier": "wysoka", "qualityLabel": "Wysoka półka", "req": { "minRep": 60 } },
+      { "id": "odz_smaczek", "name": "Dom Towarowy Smaczek", "tier": "wysoka", "qualityLabel": "Wysoka półka", "req": { "minRep": 60 } },
+
+      { "id": "odz_joker", "name": "Lumpeks Joker", "tier": "losowa", "qualityLabel": "Jakość losowa" },
+      { "id": "odz_wodka_kosowska", "name": "Wódka Kosowska", "tier": "losowa", "qualityLabel": "Jakość losowa" },
+      { "id": "odz_stadion", "name": "Stadion Dekadolecia", "tier": "losowa", "qualityLabel": "Jakość losowa" },
+      { "id": "odz_pod_wroblem", "name": "Bazar \"Pod Wróblem\"", "tier": "losowa", "qualityLabel": "Jakość losowa" }
+    ],
+    "buyers": [
+      {
+        "id": "podejrzani",
+        "name": "Podejrzani handlarze bazarowi",
+        "priceBias": 0.88,
+        "priceTierDesc": "Płacą skromnie",
+        "minQualityDesc": "Biorą wszystko jak leci",
+        "desc": "Kupią wszystko, byle tanio.",
+        "req": { "minQuality": 1 },
+        "complaints": false
+      },
+      {
+        "id": "przecietni",
+        "name": "Przeciętni handlarze bazarowi",
+        "priceBias": 0.98,
+        "priceTierDesc": "Płacą przeciętnie",
+        "minQualityDesc": "Oczekują podstawowej jakości",
+        "desc": "Wymagają, żeby towar jakoś wyglądał.",
+        "req": { "minQuality": 3 },
+        "complaints": true
+      },
+      {
+        "id": "obrotni",
+        "name": "Obrótni handlarze bazarowi",
+        "priceBias": 1.09,
+        "priceTierDesc": "Płacą uczciwie",
+        "minQualityDesc": "Wymagają solidnego towaru",
+        "desc": "Odbiorą każdą ilość, jeśli cena jest dobra.",
+        "req": { "minQuality": 4 },
+        "complaints": true
+      },
+      {
+        "id": "sklepy_odziezowe",
+        "name": "Sklepy odzieżowe",
+        "priceBias": 1.22,
+        "priceTierDesc": "Płacą bardzo dobrze",
+        "minQualityDesc": "Tylko wysoka półka",
+        "desc": "Płacą najwięcej, ale nienawidzą podróbek.",
+        "req": { "minRepPubliczna": 40, "minQuality": 6 },
+        "complaints": true
+      },
+      {
+        "id": "sklepy_uzywane",
+        "name": "Sklepy z używaną odzieżą",
+        "priceBias": 1.02,
+        "priceTierDesc": "Płacą rynkowo",
+        "minQualityDesc": "Akceptują słabszy towar",
+        "desc": "Skupują hurtowo.",
+        "req": { "minQuality": 2 },
+        "complaints": false
+      }
+    ],
+    "products": [
+      { "id": "prod_odz_no_name", "name": "Produkty bez nazwy", "tier": "slaba", "qualityRange": [1, 3], "basePrice": 400 },
+      { "id": "prod_odz_adibas_0", "name": "Adibas No Stripes", "tier": "slaba", "qualityRange": [1, 3], "basePrice": 450 },
+      { "id": "prod_odz_pumex", "name": "Pumex", "tier": "slaba", "qualityRange": [1, 3], "basePrice": 450 },
+      { "id": "prod_odz_rebix", "name": "Rebix", "tier": "slaba", "qualityRange": [1, 3], "basePrice": 450 },
+      { "id": "prod_odz_noike", "name": "Noike", "tier": "slaba", "qualityRange": [1, 3], "basePrice": 450 },
+      { "id": "prod_odz_sofiks", "name": "Sofiks", "tier": "slaba", "qualityRange": [1, 3], "basePrice": 500 },
+
+      { "id": "prod_odz_umbo", "name": "Umbo", "tier": "solidna", "qualityRange": [4, 7], "basePrice": 900 },
+      { "id": "prod_odz_wielka_gwiazda", "name": "Wielka Gwiazda", "tier": "solidna", "qualityRange": [4, 7], "basePrice": 950 },
+      { "id": "prod_odz_americano", "name": "Americano", "tier": "solidna", "qualityRange": [4, 7], "basePrice": 1000 },
+      { "id": "prod_odz_chorzow", "name": "Chorzów", "tier": "solidna", "qualityRange": [4, 7], "basePrice": 900 },
+      { "id": "prod_odz_adibas_1", "name": "Adibas One Stripe", "tier": "solidna", "qualityRange": [4, 7], "basePrice": 1050 },
+      { "id": "prod_odz_pumex_std", "name": "Pumex Standard", "tier": "solidna", "qualityRange": [4, 7], "basePrice": 1050 },
+      { "id": "prod_odz_rebix_std", "name": "Rebix Standard", "tier": "solidna", "qualityRange": [4, 7], "basePrice": 1050 },
+      { "id": "prod_odz_noike_pro", "name": "Noike Pro", "tier": "solidna", "qualityRange": [4, 7], "basePrice": 1100 },
+
+      { "id": "prod_odz_moda_pl", "name": "Moda z Polski", "tier": "wysoka", "qualityRange": [8, 10], "basePrice": 1900 },
+      { "id": "prod_odz_nowy_balans", "name": "Nowy Balans", "tier": "wysoka", "qualityRange": [8, 10], "basePrice": 2100 },
+      { "id": "prod_odz_wrongles", "name": "Wrongles", "tier": "wysoka", "qualityRange": [8, 10], "basePrice": 2000 },
+      { "id": "prod_odz_adibas_2", "name": "Adibas Two Stripes", "tier": "wysoka", "qualityRange": [8, 10], "basePrice": 2200 },
+      { "id": "prod_odz_pumex_prohd", "name": "Pumex Standard ProHD", "tier": "wysoka", "qualityRange": [8, 10], "basePrice": 2200 },
+      { "id": "prod_odz_rebix_prem", "name": "Rebix Premium", "tier": "wysoka", "qualityRange": [8, 10], "basePrice": 2200 },
+      { "id": "prod_odz_noike_hd", "name": "Noike HD", "tier": "wysoka", "qualityRange": [8, 10], "basePrice": 2300 },
+
+      { "id": "prod_odz_worek_adibas", "name": "Worek z napisem ADIBAS", "tier": "losowa", "qualityRange": [1, 10], "basePrice": 950, "isMysteryBag": true },
+      { "id": "prod_odz_worek_pumex", "name": "Worek PUMEX", "tier": "losowa", "qualityRange": [1, 10], "basePrice": 950, "isMysteryBag": true },
+      { "id": "prod_odz_worek_rebix", "name": "Worek REBIX", "tier": "losowa", "qualityRange": [1, 10], "basePrice": 950, "isMysteryBag": true },
+      { "id": "prod_odz_worek_noike", "name": "Worek NOIKE", "tier": "losowa", "qualityRange": [1, 10], "basePrice": 950, "isMysteryBag": true }
+    ],
+    "whiteRavens": [
+      {
+        "id": "raven_sweter_kononowicza",
+        "name": "Turecki Sweter Kononowicza",
+        "quality": 10,
+        "basePrice": 6500,
+        "stockRange": [1, 2],
+        "portalHeadline": "Przegląd Tekstylny: legendarny Turecki Sweter Kononowicza ma wypłynąć na rynek!",
+        "portalBody": "Według branżowych informatorów już w przyszłym kwartale u dostawcy {{supplierName}} pojawi się ściśle limitowana partia tego unikatu."
+      }
+    ]
+  },
   "odziez": {
     "suppliers": [
       {

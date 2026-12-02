@@ -1,6 +1,7 @@
 import type { StateCreator } from 'zustand';
 import type {
   ContractType,
+  ScoutType,
   GameState,
   Pace,
   InstallmentOption,
@@ -23,6 +24,7 @@ import {
 import {
   undoLastAction as undoLastActionEngine,
   applyHire,
+  applyHireScout,
   applyLoan,
   applyChangeActivity,
   applyJoinParty,
@@ -75,6 +77,7 @@ export interface GameSlice {
   changeActivity: (activity: string | string[]) => void;
   takeEmergencyLoan: () => void;
   hireWorker: (contract: ContractType, delta: number) => void;
+  hireScout: (scoutType: ScoutType, delta: number) => void;
   takeLoan: (source: 'bank' | 'szara_strefa', amount: number) => void;
   setPace: (pace: Pace) => void;
   buyOfficeItem: (itemId: string, price: number) => void;
@@ -178,6 +181,7 @@ export const createGameSlice: StateCreator<any, [], [], GameSlice> = (set, get) 
     // --- Firma ---
     changeActivity: (activity) => commit((s) => applyChangeActivity(s, activity)),
     hireWorker: (contract, delta) => commit((s) => applyHire(s, contract, delta)),
+    hireScout: (scoutType, delta) => commit((s) => applyHireScout(s, scoutType, delta)),
     setPace: () => commit((s) => applySetPace(s, 'quarter')),
     buyOfficeItem: (itemId, price) => commit((s) => buyOfficeItemEngine(s, itemId, price)),
     toggleAccountant: () => commit(toggleAccountant),

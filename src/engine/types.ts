@@ -8,6 +8,7 @@ export type Ideology = 'radical_right' | 'moderate_right' | 'center' | 'moderate
 export type PartySize = 'very_small' | 'small' | 'medium' | 'large' | 'very_large';
 export type LegalForm = 'cywilna' | 'zoo' | 'sa' | 'holding';
 export type ContractType = 'bezUmowy' | 'zlecenie' | 'uop';
+export type ScoutType = 'sales' | 'product';
 export type MainCategoryId = 'handel' | 'produkcja' | 'uslugi';
 
 export interface PendingHire {
@@ -15,6 +16,26 @@ export interface PendingHire {
   contract: ContractType;
   count: number;
   hiredOnTurn: number;
+}
+
+export interface Scouts {
+  sales: number;
+  product: number;
+}
+
+export interface PendingScoutHire {
+  id: string;
+  scoutType: ScoutType;
+  count: number;
+  hiredOnTurn: number;
+}
+
+export interface ScheduledWhiteRaven {
+  branchId: string;
+  ravenId: string;
+  supplierId: string;
+  supplierName: string;
+  appearsOnTurn: number;
 }
 
 export type TurnActionTarget =
@@ -131,6 +152,8 @@ export interface Company {
   /** Wszystkie wybrane podkategorie działalności */
   activities?: string[];
   employees: Employees;
+  /** Scouci handlowi jako osobna rola (sprzedażowi = więcej sprzedawców, produktowi = więcej produktów) */
+  scouts?: Scouts;
   finances: Finances;
   reputation: Reputation;
   loans: Loan[];
@@ -404,26 +427,45 @@ export interface ChaseState {
 // --- Handel i Produkcja ---
 export type InstallmentOption = 1 | 2 | 6 | 12 | 24;
 export type TradeSpecialCategory = 'hit_sezonu' | 'deficytowy' | 'bialy_kruk';
+export type TradeQualityTier = 'slaba' | 'solidna' | 'wysoka' | 'losowa';
 
 export interface TradeProductDefinition {
   id: string;
   name: string;
-  desc: string;
+  desc?: string;
   basePrice: number;
-  quality: number;
-  /** Popyt sezonowy dla [Q1 Wiosna, Q2 Lato, Q3 Jesień, Q4 Zima], np. [1.0, 1.35, 0.9, 0.7] */
+  /** Stała jakość (starszy format) lub zakres qualityRange [min, max] */
+  quality?: number;
+  qualityRange?: [number, number];
+  tier?: TradeQualityTier;
+  /** Towar „kot w worku” — jakość 1-10 losowana przy zakupie */
+  isMysteryBag?: boolean;
+  /** Popyt sezonowy dla [Q1 Wiosna, Q2 Lato, Q3 Jesień, Q4 Zima] */
   seasonalDemand?: [number, number, number, number];
   /** Lista dostawców, u których ten produkt może się pojawić */
   supplierIds?: string[];
   /** Jeśli podano, produkt występuje ekskluzywnie u tego jednego dostawcy */
   exclusiveSupplierId?: string;
-  /** Jeśli produkt z natury należy do kategorii specjalnej (np. zawsze biały kruk) */
+  /** Jeśli produkt z natury należy do kategorii specjalnej */
   alwaysSpecial?: TradeSpecialCategory;
   req?: {
+    minRep?: number;
+    maxRep?: number;
     minRepBranza?: number;
     minRepPubliczna?: number;
     minRepMafia?: number;
   };
+}
+
+export interface TradeWhiteRavenDefinition {
+  id: string;
+  name: string;
+  desc?: string;
+  quality: number;
+  basePrice: number;
+  stockRange: [number, number];
+  portalHeadline: string;
+  portalBody: string;
 }
 
 export interface TradeProductOffer {
@@ -432,9 +474,11 @@ export interface TradeProductOffer {
   name: string;
   desc: string;
   quality: number;
-  /** Cena zakupu 1 szt. u tego dostawcy (już po inflacji i sezonie) */
+  qualityRange?: [number, number];
+  isMysteryBag?: boolean;
+  /** Cena zakupu 1 szt. u tego dostawcy (już po inflacji i popycie) */
   buyPrice: number;
-  /** Bieżący popyt sezonowy w % (np. 135 oznacza 135%) */
+  /** Bieżący popyt w % (np. 135 oznacza 135%) */
   demandPercent: number;
   /** Specjalna kategoria wylosowana lub przypisana w tym kwartale */
   specialCategory: TradeSpecialCategory | null;
@@ -448,6 +492,7 @@ export interface TradeSupplier {
   id: string;
   name: string;
   desc: string;
+  tier?: TradeQualityTier;
   /** Słowne określenie jakości asortymentu tego dostawcy */
   qualityDesc?: string;
   /** @deprecated Zachowane wyłącznie dla kompatybilności starszych pomocników */
@@ -457,8 +502,11 @@ export interface TradeSupplier {
   /** Konkretne produkty dostępne u tego dostawcy w bieżącej turze */
   products?: TradeProductOffer[];
   req?: {
+    minRep?: number;
+    maxRep?: number;
     minRepBranza?: number;
     minRepMafia?: number;
+    minRepPubliczna?: number;
   };
 }
 
@@ -605,11 +653,6 @@ export interface ActiveWar {
   id: string;
   attackerId: 'player' | string;
   defenderId: 'player' | string;
-  /**
-   * Pasek przewagi wojennej (-100 do +100).
-   * W wojnach z udziałem gracza: > 0 oznacza przewagę gracza, < 0 przewagę wroga.
-   * W wojnach AI-AI: > 0 oznacza przewagę atakującego, < 0 obrońcy.
-   */
   warScore: number;
   startedTurn: number;
   maxTurns: number;
@@ -713,6 +756,10 @@ export interface GameState {
   pendingSales: PendingSale[];
   /** Pracownicy zakontraktowani w tej turze — dołączają do załogi w kolejnej turze */
   pendingHires?: PendingHire[];
+  /** Scouci zakontraktowani w tej turze — dołączają w kolejnej turze */
+  pendingScoutHires?: PendingScoutHire[];
+  /** Zaplanowany Biały Kruk zapowiedziany w portalu branżowym z 1-turowym wyprzedzeniem */
+  scheduledWhiteRaven?: ScheduledWhiteRaven | null;
   /** Lista ID usług uruchomionych na stałe przez gracza */
   activeServiceIds?: string[];
   /** @deprecated Zastąpione przez activeServiceIds */

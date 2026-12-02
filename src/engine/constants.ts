@@ -1,4 +1,4 @@
-import type { Ideology, Difficulty, PartySize, CompanySize, ContractType } from './types';
+import type { Ideology, Difficulty, PartySize, CompanySize, ContractType, ScoutType } from './types';
 
 export const REPUTATION_WEIGHTS = {
   branza: 0.15,
@@ -124,6 +124,33 @@ export const WORKER_CONFIG: Record<ContractType, {
     revenue: 10000,
     severance: 8000,
     reputationImpact: 1,
+  },
+};
+
+export const TRADE_OFFER_LIMITS = {
+  baseSuppliers: 3,
+  baseProductsPerSupplier: 3,
+  maxSalesScouts: 5,
+  maxProductScouts: 5,
+} as const;
+
+export const SCOUT_CONFIG: Record<ScoutType, {
+  label: string;
+  description: string;
+  wage: number;
+  maxCount: number;
+}> = {
+  sales: {
+    label: 'Scout sprzedażowy',
+    description: 'Zwiększa liczbę losowanych sprzedawców (dostawców) w turze o +1.',
+    wage: 3500,
+    maxCount: TRADE_OFFER_LIMITS.maxSalesScouts,
+  },
+  product: {
+    label: 'Scout produktowy',
+    description: 'Zwiększa liczbę losowanych produktów u każdego sprzedawcy w turze o +1.',
+    wage: 3500,
+    maxCount: TRADE_OFFER_LIMITS.maxProductScouts,
   },
 };
 

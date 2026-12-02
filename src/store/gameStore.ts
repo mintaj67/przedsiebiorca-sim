@@ -111,6 +111,15 @@ export const useGameStore = create<GameStore>()((set, get, store) => ({
     if (typeof migratedState.company.usePrefix !== 'boolean') {
       migratedState.company.usePrefix = true;
     }
+    if (!migratedState.company.scouts || typeof migratedState.company.scouts !== 'object') {
+      migratedState.company.scouts = { sales: 0, product: 0 };
+    }
+    if (!Array.isArray(migratedState.pendingScoutHires)) {
+      migratedState.pendingScoutHires = [];
+    }
+    if (migratedState.scheduledWhiteRaven === undefined) {
+      migratedState.scheduledWhiteRaven = null;
+    }
     if (!Array.isArray(migratedState.company.finances.history)) {
       migratedState.company.finances.history = [];
     }

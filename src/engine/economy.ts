@@ -1,6 +1,7 @@
 import type { GameState, Wplywy, Wydatki } from './types';
 import {
   WORKER_CONFIG,
+  SCOUT_CONFIG,
   SKARBOWKA_DECAY_BEZ_UMOWY,
   SKARBOWKA_DECAY_ZLECENIE,
   SKARBOWKA_GAIN_UOP,
@@ -218,10 +219,16 @@ export function tickEconomy(state: GameState): GameState {
   // Zero darmowej kasy: podatek naliczany wyłącznie od realnego przychodu z działalności w tym kwartale
   const quarterlyRevenue = Math.max(0, f.wplywy.przychodyZDzialalnosci);
 
+  const scouts = c.scouts ?? { sales: 0, product: 0 };
+  const rawScoutWages =
+    (scouts.sales ?? 0) * SCOUT_CONFIG.sales.wage +
+    (scouts.product ?? 0) * SCOUT_CONFIG.product.wage;
+
   const rawWages =
     c.employees.bezUmowy * WORKER_CONFIG.bezUmowy.wage +
     c.employees.zlecenie * WORKER_CONFIG.zlecenie.wage +
-    c.employees.uop      * WORKER_CONFIG.uop.wage;
+    c.employees.uop      * WORKER_CONFIG.uop.wage +
+    rawScoutWages;
 
   const wages = Math.round(rawWages * priceIndex);
   const rent = Math.round(CZYNSZ * priceIndex);

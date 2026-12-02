@@ -4,7 +4,7 @@ import { tickEconomy, createEmptyWplywy, createEmptyWydatki } from './economy';
 import { tickPolitics } from './politics';
 import { rollEvents, matchesConditions } from './events';
 import { recomputeReputation } from './reputation';
-import { BANKRUPT_GRACE_TURNS } from './constants';
+import { BANKRUPT_GRACE_TURNS, MAX_NEWS } from './constants';
 import activitiesData from '../data/activities.json';
 import {
   generatePassiveNews,
@@ -20,6 +20,7 @@ import {
   recordTurnAction,
   captureUndoSnapshot,
 } from './actions';
+import { scheduleNextWhiteRaven } from './tradeHelper';
 import { startTaxCombat } from './combat';
 import { startChase } from './chase';
 import { tickCompetitors, snapshotPlayer, INTERACTIONS_PER_TURN } from './competition';
@@ -45,6 +46,11 @@ const CONTRACT_LABELS: Record<string, string> = {
   bezUmowy: 'bez umowy',
   zlecenie: 'zlecenie',
   uop: 'umowa o pracę',
+};
+
+const SCOUT_LABELS: Record<string, string> = {
+  sales: 'scout sprzedażowy',
+  product: 'scout produktowy',
 };
 
 const signed = (v: number) => `${v > 0 ? '+' : ''}${v.toLocaleString('pl-PL')}`;
@@ -113,7 +119,9 @@ export function nextTurn(state: GameState): GameState {
     s.ceo.partySwitchesByPhase[s.phase] = 0;
   }
 
-  // 1b. WCIELENIE ZAKONTRAKTOWANYCH PRACOWNIKÓW Z POPRZEDNIEJ TURY
+  // 1b. WCIELENIE ZAKONTRAKTOWANYCH PRACOWNIKÓW I SCOUTÓW Z POPRZEDNIEJ TURY
+  const joinedSummaryParts: string[] = [];
+
   if (Array.isArray(s.pendingHires) && s.pendingHires.length > 0) {
     const joinedByContract: Record<string, number> = {};
     for (const hire of s.pendingHires) {
@@ -122,21 +130,37 @@ export function nextTurn(state: GameState): GameState {
     }
     s.pendingHires = [];
 
-    const summaryParts = Object.entries(joinedByContract).map(
-      ([c, n]) => `+${n} (${CONTRACT_LABELS[c] ?? c})`
-    );
-    if (summaryParts.length > 0) {
-      s.news.unshift({
-        id: `hires_joined_${s.turn}_${s.news.length}`,
-        turn: s.turn,
-        year: s.year,
-        quarter: s.quarter,
-        headline: 'Nowi pracownicy rozpoczęli pracę',
-        body: `Do załogi dołączyli zakontraktowani wcześniej pracownicy: ${summaryParts.join(', ')}. Są już dostępni do pracy, handlu i produkcji.`,
-        category: 'economy',
-        read: false,
-      });
+    for (const [c, n] of Object.entries(joinedByContract)) {
+      joinedSummaryParts.push(`+${n} (${CONTRACT_LABELS[c] ?? c})`);
     }
+  }
+
+  if (Array.isArray(s.pendingScoutHires) && s.pendingScoutHires.length > 0) {
+    if (!s.company.scouts) s.company.scouts = { sales: 0, product: 0 };
+    const joinedByScout: Record<string, number> = {};
+    for (const hire of s.pendingScoutHires) {
+      s.company.scouts[hire.scoutType] = (s.company.scouts[hire.scoutType] ?? 0) + hire.count;
+      joinedByScout[hire.scoutType] = (joinedByScout[hire.scoutType] ?? 0) + hire.count;
+    }
+    s.pendingScoutHires = [];
+
+    for (const [st, n] of Object.entries(joinedByScout)) {
+      joinedSummaryParts.push(`+${n} (${SCOUT_LABELS[st] ?? st})`);
+    }
+  }
+
+  if (joinedSummaryParts.length > 0) {
+    s.news.unshift({
+      id: `hires_joined_${s.turn}_${s.news.length}`,
+      turn: s.turn,
+      year: s.year,
+      quarter: s.quarter,
+      headline: 'Nowi pracownicy rozpoczęli pracę',
+      body: `Do załogi dołączyli zakontraktowani wcześniej pracownicy: ${joinedSummaryParts.join(', ')}. Są już aktywni w firmie.`,
+      category: 'economy',
+      read: false,
+    });
+    if (s.news.length > MAX_NEWS) s.news.pop();
   }
 
   // 2. EKONOMIA, ROZLICZENIA I KONKURENCJA
@@ -163,9 +187,9 @@ export function nextTurn(state: GameState): GameState {
   // 3. POLITYKA I EVENTY
   s = tickPolitics(s);
   s.pendingEvents = rollEvents(s);
-    if (s.pendingEvents.length > 0) {
-      s.lastEventTurn = s.turn;
-  }  
+  if (s.pendingEvents.length > 0) {
+    s.lastEventTurn = s.turn;
+  }
   s.company.reputation = recomputeReputation(s);
 
   if (s.bankruptWarningTurns >= BANKRUPT_GRACE_TURNS && s.company.finances.stanKonta < 0) {
@@ -191,6 +215,7 @@ export function nextTurn(state: GameState): GameState {
   s.interactionPoints = INTERACTIONS_PER_TURN;
 
   generatePassiveNews(s);
+  scheduleNextWhiteRaven(s);
   checkMafiaInvitation(s);
   checkTaxOfficeNotice(s);
   processExpiredActions(s);

@@ -1,9 +1,14 @@
 import { useGameStore } from '../../store/gameStore';
-import type { ContractType } from '../../engine/types';
-import { WORKER_CONFIG, ACCOUNTANT_COST } from '../../engine/constants';
+import type { ContractType, ScoutType } from '../../engine/types';
+import { WORKER_CONFIG, SCOUT_CONFIG, ACCOUNTANT_COST } from '../../engine/constants';
 import { scaleByInflation } from '../../engine/economy';
 import { formatMoney } from '../../engine/currency';
-import { TRADE_THROUGHPUT_CONFIG, getTradeThroughputLimit } from '../../engine/tradeHelper';
+import {
+  TRADE_THROUGHPUT_CONFIG,
+  getTradeThroughputLimit,
+  getMaxSuppliersPerTurn,
+  getMaxProductsPerSupplier,
+} from '../../engine/tradeHelper';
 
 const CONTRACT_PERKS: Record<ContractType, string> = {
   bezUmowy: 'Najniższy koszt, ale pogarsza opinię w Skarbówce i dokładność wycen.',
@@ -11,43 +16,73 @@ const CONTRACT_PERKS: Record<ContractType, string> = {
   uop: 'Największa przepustowość handlowa, poprawia opinię w Skarbówce i jakość w produkcji. Wymaga odprawy przy zwolnieniu.',
 };
 
+const SCOUT_ICONS: Record<ScoutType, string> = {
+  sales: '🕵️',
+  product: '🔎',
+};
+
 export function EmployeesScreen() {
-  const { state, hireWorker, toggleAccountant } = useGameStore();
+  const { state, hireWorker, hireScout, toggleAccountant } = useGameStore();
   if (!state) return null;
 
   const workers = state.company.employees;
+  const scouts = state.company.scouts ?? { sales: 0, product: 0 };
   const pendingHires = state.pendingHires ?? [];
+  const pendingScoutHires = state.pendingScoutHires ?? [];
   const accountantCost = scaleByInflation(ACCOUNTANT_COST, state);
   const tradeLimit = getTradeThroughputLimit(state);
+  const maxSuppliers = getMaxSuppliersPerTurn(state);
+  const maxProductsPerSupplier = getMaxProductsPerSupplier(state);
 
   const getPendingCount = (contract: ContractType) =>
     pendingHires
       .filter(h => h.contract === contract)
       .reduce((sum, h) => sum + h.count, 0);
 
-  const totalPending = pendingHires.reduce((sum, h) => sum + h.count, 0);
+  const getPendingScoutCount = (scoutType: ScoutType) =>
+    pendingScoutHires
+      .filter(h => h.scoutType === scoutType)
+      .reduce((sum, h) => sum + h.count, 0);
+
+  const totalPendingWorkers = pendingHires.reduce((sum, h) => sum + h.count, 0);
+  const totalPendingScouts = pendingScoutHires.reduce((sum, h) => sum + h.count, 0);
+  const totalPending = totalPendingWorkers + totalPendingScouts;
 
   return (
     <div className="p-6">
       <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 mb-2">
         <h1 className="text-2xl font-bold">Pracownicy</h1>
-        <div className="bg-white border border-stone-200 rounded-lg px-3.5 py-2 shadow-sm text-right shrink-0">
-          <div className="text-[10px] uppercase font-semibold text-stone-500">
-            Przepustowość handlowa / kw.
+        <div className="flex flex-wrap gap-2 shrink-0">
+          <div className="bg-white border border-stone-200 rounded-lg px-3.5 py-2 shadow-sm text-right">
+            <div className="text-[10px] uppercase font-semibold text-stone-500">
+              Przepustowość handlowa / kw.
+            </div>
+            <div className="text-sm font-bold font-mono text-stone-900">
+              {tradeLimit} szt. kupna · {tradeLimit} szt. sprzedaży
+            </div>
           </div>
-          <div className="text-sm font-bold font-mono text-stone-900">
-            {tradeLimit} szt. kupna · {tradeLimit} szt. sprzedaży
+
+          <div className="bg-white border border-stone-200 rounded-lg px-3.5 py-2 shadow-sm text-right">
+            <div className="text-[10px] uppercase font-semibold text-stone-500">
+              Zasięg scoutów / kw.
+            </div>
+            <div className="text-sm font-bold font-mono text-stone-900">
+              {maxSuppliers} dostawców · {maxProductsPerSupplier} prod./dost.
+            </div>
           </div>
         </div>
       </div>
 
       <p className="text-sm text-stone-600 mb-6">
-        Pracownicy nie zarabiają pieniędzy z powietrza — zwiększają limit obrotu w handlu, obsadzają usługi i przydzielasz ich do produkcji. Nowo zakontraktowani dołączają do załogi w <b>kolejnej turze</b>.
+        Pracownicy zwiększają limit obrotu w handlu, obsadzają usługi i przydzielasz ich do produkcji. Scouci to osobna rola poszerzająca ofertę na rynku. Nowo zakontraktowani dołączają w <b>kolejnej turze</b>.
       </p>
 
       {totalPending > 0 && (
         <div className="bg-amber-50 border border-amber-300 text-amber-950 rounded-lg p-3.5 mb-5 text-xs sm:text-sm">
-          ⏳ Oczekujący na rozpoczęcie pracy w następnym kwartale: <strong>+{totalPending} os.</strong>
+          ⏳ Oczekujący na rozpoczęcie pracy w następnym kwartale:{' '}
+          {totalPendingWorkers > 0 && <strong>+{totalPendingWorkers} os. (załoga)</strong>}
+          {totalPendingWorkers > 0 && totalPendingScouts > 0 && ' · '}
+          {totalPendingScouts > 0 && <strong>+{totalPendingScouts} os. (scouci)</strong>}
         </div>
       )}
 
@@ -80,9 +115,79 @@ export function EmployeesScreen() {
         </div>
       </div>
 
+      {/* SCOUCI HANDLOWI (OSOBNA ROLA) */}
+      <div className="bg-white rounded-lg shadow-sm border border-stone-200 p-4 mb-6">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-1 mb-3">
+          <h2 className="font-bold">🕵️ Scouci handlowi (osobna rola)</h2>
+          <span className="text-xs text-stone-500">
+            Bazowo: 3 sprzedawców · 3 produkty u każdego
+          </span>
+        </div>
+
+        {(['sales', 'product'] as ScoutType[]).map((st) => {
+          const cfg = SCOUT_CONFIG[st];
+          const count = scouts[st] ?? 0;
+          const pending = getPendingScoutCount(st);
+          const scaledWage = scaleByInflation(cfg.wage, state);
+          const atLimit = count + pending >= cfg.maxCount;
+          const bonusLabel =
+            st === 'sales'
+              ? `Aktywny limit: ${maxSuppliers} sprzedawców / turę`
+              : `Aktywny limit: ${maxProductsPerSupplier} produktów u każdego sprzedawcy`;
+
+          return (
+            <div
+              key={st}
+              className="flex items-center justify-between p-3 border-b border-stone-100 last:border-b-0 gap-3"
+            >
+              <div>
+                <div className="font-semibold flex items-center gap-2 flex-wrap">
+                  <span>
+                    {SCOUT_ICONS[st]} {cfg.label}
+                  </span>
+                  <span className="text-[11px] font-mono bg-stone-100 text-stone-700 border border-stone-200 px-2 py-0.5 rounded-full">
+                    {count} / {cfg.maxCount}
+                  </span>
+                  {pending > 0 && (
+                    <span className="text-[11px] font-bold bg-amber-100 text-amber-900 border border-amber-300 px-2 py-0.5 rounded-full">
+                      +{pending} od nast. tury
+                    </span>
+                  )}
+                </div>
+                <div className="text-xs text-stone-700 font-medium mt-0.5">
+                  Pensja: <span className="font-mono">{formatMoney(scaledWage, state)}</span> / kw. ·{' '}
+                  <b>{bonusLabel}</b>
+                </div>
+                <div className="text-[11px] text-stone-500 mt-1">{cfg.description}</div>
+              </div>
+
+              <div className="flex items-center gap-2 shrink-0">
+                <button
+                  type="button"
+                  onClick={() => hireScout(st, -1)}
+                  disabled={count === 0 && pending === 0}
+                  className="w-8 h-8 rounded border bg-white hover:bg-stone-50 disabled:opacity-30"
+                >
+                  −
+                </button>
+                <span className="w-10 text-center font-mono">{count}</span>
+                <button
+                  type="button"
+                  onClick={() => hireScout(st, 1)}
+                  disabled={atLimit}
+                  className="w-8 h-8 rounded border bg-white hover:bg-stone-50 disabled:opacity-30"
+                >
+                  +
+                </button>
+              </div>
+            </div>
+          );
+        })}
+      </div>
+
       {/* ZATRUDNIENIE ZAŁOGI */}
-      <div className="bg-white rounded-lg shadow-sm p-4 mb-6">
-        <h2 className="font-bold mb-3">Zatrudnienie</h2>
+      <div className="bg-white rounded-lg shadow-sm border border-stone-200 p-4 mb-6">
+        <h2 className="font-bold mb-3">Zatrudnienie załogi</h2>
         {(['bezUmowy', 'zlecenie', 'uop'] as ContractType[]).map(c => {
           const count = workers[c];
           const pending = getPendingCount(c);
@@ -111,6 +216,7 @@ export function EmployeesScreen() {
               </div>
               <div className="flex items-center gap-2 shrink-0">
                 <button
+                  type="button"
                   onClick={() => hireWorker(c, -1)}
                   disabled={count === 0 && pending === 0}
                   className="w-8 h-8 rounded border bg-white hover:bg-stone-50 disabled:opacity-30"
@@ -119,6 +225,7 @@ export function EmployeesScreen() {
                 </button>
                 <span className="w-10 text-center font-mono">{count}</span>
                 <button
+                  type="button"
                   onClick={() => hireWorker(c, 1)}
                   className="w-8 h-8 rounded border bg-white hover:bg-stone-50"
                 >

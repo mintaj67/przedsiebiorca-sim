@@ -5,12 +5,15 @@ import type {
   TradeProductDefinition,
   TradeProductOffer,
   TradeSpecialCategory,
+  TradeQualityTier,
+  TradeWhiteRavenDefinition,
   Competitor,
 } from './types';
 import { makeRng } from './rng';
 import { getCategoryId } from './competition';
-import { getCompanyActivities } from './activityHelper';
+import { getCompanyActivities, getCategoryIdsForActivities } from './activityHelper';
 import { getPriceIndex, scaleByInflation } from './economy';
+import { TRADE_OFFER_LIMITS, MAX_NEWS } from './constants';
 import tradeData from '../data/trade_data.json';
 import productionData from '../data/production_data.json';
 
@@ -52,6 +55,18 @@ export function getRemainingTradeSellLimit(state: GameState): number {
   return Math.max(0, getTradeThroughputLimit(state) - (state.tradeSoldThisTurn ?? 0));
 }
 
+/** Maksymalna liczba sprzedawców (dostawców) losowanych w bieżącej turze: bazowo 3 + scouci sprzedażowi. */
+export function getMaxSuppliersPerTurn(state: GameState): number {
+  const salesScouts = state.company.scouts?.sales ?? 0;
+  return TRADE_OFFER_LIMITS.baseSuppliers + Math.max(0, salesScouts);
+}
+
+/** Maksymalna liczba produktów u każdego sprzedawcy w bieżącej turze: bazowo 3 + scouci produktowi. */
+export function getMaxProductsPerSupplier(state: GameState): number {
+  const productScouts = state.company.scouts?.product ?? 0;
+  return TRADE_OFFER_LIMITS.baseProductsPerSupplier + Math.max(0, productScouts);
+}
+
 export function getRemainingOfferStock(
   state: GameState,
   offer: Pick<TradeProductOffer, 'offerKey' | 'availableStock'>
@@ -64,12 +79,20 @@ export function getRemainingOfferStock(
 interface RawSupplierJson {
   id: string;
   name: string;
+  tier?: TradeQualityTier;
   quality?: number;
+  qualityLabel?: string;
   qualityDesc?: string;
   price?: number;
   priceBias?: number;
-  desc: string;
-  req?: { minRepBranza?: number; minRepMafia?: number; minRepPubliczna?: number };
+  desc?: string;
+  req?: {
+    minRep?: number;
+    maxRep?: number;
+    minRepBranza?: number;
+    minRepMafia?: number;
+    minRepPubliczna?: number;
+  };
 }
 
 interface RawBuyerJson {
@@ -85,9 +108,11 @@ interface RawBuyerJson {
 }
 
 interface TradeDataJson {
+  _todoDemand?: string;
   suppliers: RawSupplierJson[];
-  buyers: RawBuyerJson[];
+  buyers?: RawBuyerJson[];
   products?: TradeProductDefinition[];
+  whiteRavens?: TradeWhiteRavenDefinition[];
 }
 
 export interface StoredTradeItemEstimate {
@@ -125,11 +150,15 @@ export function getGoodsActivityId(state: GameState): string {
   return acts.find(id => id.startsWith('handel_') || id.startsWith('prod_')) || state.company.activity;
 }
 
-function getBranchTradeData(state: GameState): TradeDataJson {
+function getBranchTradeEntry(state: GameState): { branchId: string; data: TradeDataJson } {
   const goodsAct = getGoodsActivityId(state);
   const categoryId = getCategoryId(goodsAct) || '';
   const tradeRecord = tradeData as unknown as Record<string, TradeDataJson>;
-  return tradeRecord[goodsAct] || tradeRecord[categoryId] || tradeRecord.odziez;
+
+  if (tradeRecord[goodsAct]) return { branchId: goodsAct, data: tradeRecord[goodsAct] };
+  if (tradeRecord[categoryId]) return { branchId: categoryId, data: tradeRecord[categoryId] };
+  if (tradeRecord.default) return { branchId: 'default', data: tradeRecord.default };
+  return { branchId: 'handel_odziez', data: tradeRecord.handel_odziez };
 }
 
 function getAllCatalogProducts(): TradeProductDefinition[] {
@@ -143,12 +172,53 @@ function getAllCatalogProducts(): TradeProductDefinition[] {
   return Array.from(map.values());
 }
 
+function getAllCatalogWhiteRavens(): TradeWhiteRavenDefinition[] {
+  const tradeRecord = tradeData as unknown as Record<string, TradeDataJson>;
+  const map = new Map<string, TradeWhiteRavenDefinition>();
+  for (const branch of Object.values(tradeRecord)) {
+    for (const r of branch?.whiteRavens ?? []) {
+      map.set(r.id, r);
+    }
+  }
+  return Array.from(map.values());
+}
+
 export function describeSupplierQuality(quality: number): string {
-  if (quality <= 2) return 'Bardzo niska / bazarowa';
+  if (quality <= 2) return 'Jakość słaba';
   if (quality <= 4) return 'Przeciętna, bez szału';
-  if (quality <= 6) return 'Solidny standard rynkowy';
-  if (quality <= 8) return 'Wysoka jakość';
+  if (quality <= 6) return 'Jakość solidna';
+  if (quality <= 8) return 'Wysoka półka';
   return 'Najwyższa półka / premium';
+}
+
+function tierToDefaultQuality(tier?: TradeQualityTier): number {
+  if (tier === 'slaba') return 2;
+  if (tier === 'solidna') return 5;
+  if (tier === 'wysoka') return 9;
+  return 5;
+}
+
+function tierToDefaultPriceBias(tier?: TradeQualityTier): number {
+  if (tier === 'slaba') return 0.90;
+  if (tier === 'solidna') return 0.95;
+  if (tier === 'wysoka') return 1.02;
+  return 0.94;
+}
+
+function tierToDefaultDescription(sup: RawSupplierJson): string {
+  if (sup.desc) return sup.desc;
+  if (sup.tier === 'slaba') {
+    return sup.req?.maxRep !== undefined
+      ? 'Półoficjalne źródło dostępne przy niskiej reputacji firmy.'
+      : 'Tani towar z niższej półki — niska cena zakupu, ale większe ryzyko reklamacji.';
+  }
+  if (sup.tier === 'solidna') {
+    return 'Sprawdzony dostawca ze średniej półki — przyzwoity stosunek jakości do ceny.';
+  }
+  if (sup.tier === 'wysoka') {
+    return 'Renomowany dostawca markowego asortymentu — wymaga wysokiej reputacji firmy.';
+  }
+  return 'Nieprzewidywalny punkt handlowy — trafisz tu pełen przekrój towaru i worki w ciemno.';
 }
 
 export function describeBuyerMinQuality(minQuality: number): string {
@@ -173,18 +243,42 @@ function describeCompetitorRelation(opinion: number): string {
   return 'napięte';
 }
 
-function meetsProductRequirements(state: GameState, p: TradeProductDefinition): boolean {
-  if (p.req?.minRepBranza && state.company.reputation.opiniaBranza < p.req.minRepBranza) return false;
-  if (p.req?.minRepPubliczna && state.company.reputation.opiniaPubliczna < p.req.minRepPubliczna) return false;
-  if (p.req?.minRepMafia && state.company.reputation.opiniaMafia < p.req.minRepMafia) return false;
+function meetsSupplierRequirements(state: GameState, s: RawSupplierJson): boolean {
+  const req = s.req;
+  if (!req) return true;
+  const rep = state.company.reputation;
+  if (req.minRep !== undefined && rep.ogolna < req.minRep) return false;
+  if (req.maxRep !== undefined && rep.ogolna > req.maxRep) return false;
+  if (req.minRepBranza !== undefined && rep.opiniaBranza < req.minRepBranza) return false;
+  if (req.minRepPubliczna !== undefined && rep.opiniaPubliczna < req.minRepPubliczna) return false;
+  if (req.minRepMafia !== undefined && rep.opiniaMafia < req.minRepMafia) return false;
   return true;
 }
 
+function meetsProductRequirements(state: GameState, p: TradeProductDefinition): boolean {
+  const req = p.req;
+  if (!req) return true;
+  const rep = state.company.reputation;
+  if (req.minRep !== undefined && rep.ogolna < req.minRep) return false;
+  if (req.maxRep !== undefined && rep.ogolna > req.maxRep) return false;
+  if (req.minRepBranza !== undefined && rep.opiniaBranza < req.minRepBranza) return false;
+  if (req.minRepPubliczna !== undefined && rep.opiniaPubliczna < req.minRepPubliczna) return false;
+  if (req.minRepMafia !== undefined && rep.opiniaMafia < req.minRepMafia) return false;
+  return true;
+}
+
+function shuffleWithRng<T>(items: T[], rng: ReturnType<typeof makeRng>): T[] {
+  const copy = [...items];
+  for (let i = copy.length - 1; i > 0; i--) {
+    const j = rng.int(0, i);
+    [copy[i], copy[j]] = [copy[j], copy[i]];
+  }
+  return copy;
+}
+
 /**
- * Deterministycznie przydziela w bieżącym kwartale statusy specjalne produktom:
- * - 1 HIT SEZONU (wybierany spośród produktów o wysokim popycie w tym kwartale),
- * - 1 TOWAR DEFICYTOWY (z 70% szansą na kwartał),
- * - 1 BIAŁY KRUK (produkty z `alwaysSpecial: 'bialy_kruk'` lub rzadkie losowanie 30%).
+ * Deterministycznie losuje statusy specjalne w bieżącym kwartale (towar deficytowy + opcjonalny hit).
+ * Białe Kruki są planowane osobno z 1-turowym wyprzedzeniem przez `scheduleNextWhiteRaven`.
  */
 function getQuarterlySpecialMap(
   state: GameState,
@@ -201,63 +295,39 @@ function getQuarterlySpecialMap(
     }
   }
 
-  const normalPool = products.filter(p => !map.has(p.id));
+  const normalPool = products.filter(p => !map.has(p.id) && !p.isMysteryBag);
   if (normalPool.length === 0) return map;
 
-  // 1. HIT SEZONU — faworyzuje produkty z wysokim popytem w bieżącym kwartale
-  const qIdx = state.quarter - 1;
-  const sortedBySeason = [...normalPool].sort((a, b) => {
-    const da = a.seasonalDemand?.[qIdx] ?? 1;
-    const db = b.seasonalDemand?.[qIdx] ?? 1;
-    return db - da;
-  });
-  const hitCandidates = sortedBySeason.slice(0, Math.min(3, sortedBySeason.length));
-  const hitPick = rng.pick(hitCandidates);
-  if (hitPick) {
-    map.set(hitPick.id, 'hit_sezonu');
-  }
-
-  // 2. TOWAR DEFICYTOWY
-  const afterHit = normalPool.filter(p => !map.has(p.id));
-  if (afterHit.length > 0 && rng.next() < 0.72) {
-    const deficitPick = rng.pick(afterHit);
+  // Losowy TOWAR DEFICYTOWY (ok. 65% szans w kwartale)
+  if (rng.next() < 0.65) {
+    const deficitPick = rng.pick(normalPool);
     if (deficitPick) {
       map.set(deficitPick.id, 'deficytowy');
-    }
-  }
-
-  // 3. Losowy BIAŁY KRUK (jeśli żaden z natury biały kruk nie pasuje lub jako dodatkowa okazja)
-  const hasWhiteRaven = Array.from(map.values()).includes('bialy_kruk');
-  const afterDeficit = normalPool.filter(p => !map.has(p.id));
-  if (!hasWhiteRaven && afterDeficit.length > 0 && rng.next() < 0.35) {
-    const highEnd = afterDeficit.filter(p => p.quality >= 6);
-    const pick = rng.pick(highEnd.length > 0 ? highEnd : afterDeficit);
-    if (pick) {
-      map.set(pick.id, 'bialy_kruk');
     }
   }
 
   return map;
 }
 
+/**
+ * TODO / PRZYPOMNIENIE:
+ * Obecnie popyt na produkty w handlu losowany jest co turę (ok. 70%–140%).
+ * W kolejnej iteracji zamienić losowość na system oparty o pory roku (Q1–Q4),
+ * koniunkturę makroekonomiczną oraz wydarzenia rynkowe.
+ */
 function getProductDemandFactor(
   state: GameState,
-  product: TradeProductDefinition,
+  productId: string,
   special: TradeSpecialCategory | null
 ): number {
-  const qIdx = state.quarter - 1;
-  const baseSeason = product.seasonalDemand?.[qIdx] ?? 1.0;
+  const demandRng = makeRng(`${state.seed}:prod-random-demand:${productId}`, state.turn * 29 + 7);
+  let factor = 0.72 + demandRng.next() * 0.68; // 72% .. 140% losowo co turę
 
-  // Delikatne wahanie koniunktury kwartalnej dla konkretnego produktu (±8%)
-  const swingRng = makeRng(`${state.seed}:prod-swing:${product.id}`, state.turn * 23 + state.quarter);
-  const swing = 0.92 + swingRng.next() * 0.16;
+  if (special === 'hit_sezonu') factor *= 1.3;
+  else if (special === 'deficytowy') factor *= 1.25;
+  else if (special === 'bialy_kruk') factor *= 1.35;
 
-  let specialMod = 1.0;
-  if (special === 'hit_sezonu') specialMod = 1.4;
-  else if (special === 'deficytowy') specialMod = 1.25;
-  else if (special === 'bialy_kruk') specialMod = 1.3;
-
-  return Math.max(0.55, Math.min(2.1, baseSeason * swing * specialMod));
+  return Math.max(0.55, Math.min(2.1, factor));
 }
 
 function buildProductOffer(
@@ -271,40 +341,64 @@ function buildProductOffer(
   rng: ReturnType<typeof makeRng>
 ): TradeProductOffer {
   const priceIndex = getPriceIndex(state);
-  const demandFactor = getProductDemandFactor(state, product, special);
+  const demandFactor = getProductDemandFactor(state, product.id, special);
 
-  // Modyfikator ceny zakupu u dostawcy zależny od kategorii specjalnej
+  const qRange: [number, number] = product.qualityRange
+    ? product.qualityRange
+    : [product.quality ?? 5, product.quality ?? 5];
+
+  const isMysteryBag = Boolean(product.isMysteryBag);
+  const rolledQuality = isMysteryBag ? 0 : rng.int(qRange[0], qRange[1]);
+
+  // Lekka korekta ceny w ramach zakresu jakości produktu
+  const midQ = (qRange[0] + qRange[1]) / 2;
+  const qualityPriceMod = isMysteryBag ? 1.0 : 1 + (rolledQuality - midQ) * 0.05;
+
   let specialBuyMod = 1.0;
   let availableStock: number | null = null;
 
   if (special === 'hit_sezonu') {
     specialBuyMod = 1.18;
   } else if (special === 'deficytowy') {
-    specialBuyMod = 1.08;
+    specialBuyMod = 1.12;
     availableStock = rng.int(3, 12);
   } else if (special === 'bialy_kruk') {
-    specialBuyMod = 1.38;
-    availableStock = rng.int(1, 3);
+    specialBuyMod = 1.25;
+    availableStock = rng.int(1, 2);
   }
 
-  // Mały losowy rozrzut cenowy konkretnego dostawcy (±6%)
   const vendorJitter = 0.94 + rng.next() * 0.12;
   const rawBuyPrice =
     product.basePrice *
     priceIndex *
     demandFactor *
     supplierPriceBias *
+    qualityPriceMod *
     specialBuyMod *
     devFactor *
     (1 - repDiscount) *
     vendorJitter;
 
+  const fallbackDesc = isMysteryBag
+    ? 'Kot w worku — realna jakość (1–10) losuje się dopiero po zakupie i otwarciu partii.'
+    : `Asortyment z półki: ${
+        product.tier === 'slaba'
+          ? 'niska jakość'
+          : product.tier === 'solidna'
+            ? 'średnia jakość'
+            : product.tier === 'wysoka'
+              ? 'wysoka jakość'
+              : 'jakość zmienna'
+      }.`;
+
   return {
     offerKey: `${supplierId}__${product.id}`,
     productId: product.id,
     name: product.name,
-    desc: product.desc,
-    quality: product.quality,
+    desc: product.desc ?? fallbackDesc,
+    quality: rolledQuality,
+    qualityRange: qRange,
+    isMysteryBag,
     buyPrice: Math.max(5, Math.round(rawBuyPrice)),
     demandPercent: Math.round(demandFactor * 100),
     specialCategory: special,
@@ -316,10 +410,163 @@ function buildProductOffer(
   };
 }
 
+function buildWhiteRavenOffer(
+  state: GameState,
+  supplierId: string,
+  raven: TradeWhiteRavenDefinition,
+  rng: ReturnType<typeof makeRng>
+): TradeProductOffer {
+  const priceIndex = getPriceIndex(state);
+  const demandFactor = getProductDemandFactor(state, raven.id, 'bialy_kruk');
+  const stockMin = raven.stockRange?.[0] ?? 1;
+  const stockMax = raven.stockRange?.[1] ?? 2;
+  const availableStock = rng.int(stockMin, Math.max(stockMin, stockMax));
+  const buyPrice = Math.max(20, Math.round(raven.basePrice * priceIndex * (0.95 + rng.next() * 0.1)));
+
+  return {
+    offerKey: `${supplierId}__${raven.id}`,
+    productId: raven.id,
+    name: raven.name,
+    desc:
+      raven.desc ??
+      'Legendarny unikat zapowiedziany w prasie branżowej. Ściśle limitowana liczba sztuk i premia do reputacji przy sprzedaży.',
+    quality: raven.quality,
+    qualityRange: [raven.quality, raven.quality],
+    isMysteryBag: false,
+    buyPrice,
+    demandPercent: Math.round(demandFactor * 100),
+    specialCategory: 'bialy_kruk',
+    isExclusive: true,
+    availableStock,
+  };
+}
+
+function pickProductsForSupplier(
+  sup: RawSupplierJson,
+  eligibleProducts: TradeProductDefinition[],
+  maxProducts: number,
+  rng: ReturnType<typeof makeRng>
+): TradeProductDefinition[] {
+  const mysteryBags = eligibleProducts.filter(p => p.isMysteryBag);
+  const nonMystery = eligibleProducts.filter(p => !p.isMysteryBag);
+
+  const picked: TradeProductDefinition[] = [];
+  const usedIds = new Set<string>();
+
+  const addOne = (item: TradeProductDefinition | undefined) => {
+    if (!item || usedIds.has(item.id) || picked.length >= maxProducts) return;
+    picked.push(item);
+    usedIds.add(item.id);
+  };
+
+  if (sup.tier === 'losowa') {
+    // Sprzedawcy z grupy „losowa” często mają 1–2 worki i resztę z całej puli
+    const shuffledBags = shuffleWithRng(mysteryBags, rng);
+    const bagTarget = Math.min(shuffledBags.length, rng.next() < 0.55 ? 2 : 1, maxProducts);
+    for (let i = 0; i < bagTarget; i++) {
+      addOne(shuffledBags[i]);
+    }
+    const restPool = shuffleWithRng(
+      eligibleProducts.filter(p => !usedIds.has(p.id)),
+      rng
+    );
+    for (const p of restPool) {
+      if (picked.length >= maxProducts) break;
+      addOne(p);
+    }
+    return picked;
+  }
+
+  // Standardowi sprzedawcy: produkty z własnej półki (lub przypisane przez supplierIds/exclusiveSupplierId)
+  const tierMatched = nonMystery.filter(p => {
+    if (p.exclusiveSupplierId) return p.exclusiveSupplierId === sup.id;
+    if (Array.isArray(p.supplierIds) && p.supplierIds.length > 0) {
+      return p.supplierIds.includes(sup.id);
+    }
+    if (sup.tier && p.tier) return p.tier === sup.tier;
+    return true;
+  });
+
+  // Sporadycznie (12% szansy) nawet zwykły dostawca może dorzucić 1 worek „kot w worku”
+  if (mysteryBags.length > 0 && rng.next() < 0.12) {
+    addOne(rng.pick(mysteryBags));
+  }
+
+  const shuffledTier = shuffleWithRng(tierMatched, rng);
+  for (const p of shuffledTier) {
+    if (picked.length >= maxProducts) break;
+    addOne(p);
+  }
+
+  // Bezpiecznik: gdyby pula własnego tieru była krótsza niż limit ze scoutów produktowych,
+  // nie dublujemy produktów — pokazujemy wszystkie dostępne w tej półce (ew. bez wypychania obcym tierem).
+  if (picked.length === 0 && eligibleProducts.length > 0) {
+    addOne(eligibleProducts[0]);
+  }
+
+  return picked;
+}
+
+/**
+ * Planuje Białego Kruka z 1-turowym wyprzedzeniem i wrzuca artykuł do zakładki Newsy
+ * z portalu branżowego (np. „Przegląd Tekstylny”). Wywoływane w `nextTurn`.
+ */
+export function scheduleNextWhiteRaven(state: GameState): void {
+  // Jeśli zaplanowany Biały Kruk dotyczył poprzedniej tury — wygasł
+  if (state.scheduledWhiteRaven && state.scheduledWhiteRaven.appearsOnTurn < state.turn) {
+    state.scheduledWhiteRaven = null;
+  }
+
+  // Jeśli już jest zaplanowany na tę lub następną turę — nie losujemy kolejnego
+  if (state.scheduledWhiteRaven) return;
+
+  // Tylko dla firm działających w handlu i od tury 2 wzwyż
+  const activeCats = getCategoryIdsForActivities(getCompanyActivities(state.company));
+  if (!activeCats.includes('handel') || state.turn < 2) return;
+
+  const { branchId, data } = getBranchTradeEntry(state);
+  const ravens = data.whiteRavens ?? [];
+  if (ravens.length === 0) return;
+
+  const validSuppliers = (data.suppliers ?? []).filter(s => meetsSupplierRequirements(state, s));
+  if (validSuppliers.length === 0) return;
+
+  const rng = makeRng(`${state.seed}:white-raven-schedule`, state.turn * 53 + 17);
+  // 22% szans na kwartał na zapowiedź Białego Kruka w prasie branżowej
+  if (rng.next() >= 0.22) return;
+
+  const pickedRaven = rng.pick(ravens);
+  const pickedSupplier = rng.pick(validSuppliers);
+  if (!pickedRaven || !pickedSupplier) return;
+
+  state.scheduledWhiteRaven = {
+    branchId,
+    ravenId: pickedRaven.id,
+    supplierId: pickedSupplier.id,
+    supplierName: pickedSupplier.name,
+    appearsOnTurn: state.turn + 1,
+  };
+
+  const body = pickedRaven.portalBody.replaceAll('{{supplierName}}', pickedSupplier.name);
+
+  state.news.unshift({
+    id: `white_raven_hint_${state.turn}_${pickedRaven.id}`,
+    turn: state.turn,
+    year: state.year,
+    quarter: state.quarter,
+    headline: `📰 ${pickedRaven.portalHeadline}`,
+    body,
+    category: 'economy',
+    read: false,
+  });
+  if (state.news.length > MAX_NEWS) state.news.pop();
+}
+
 export function generateTradeSuppliers(state: GameState): TradeSupplier[] {
-  const branchData = getBranchTradeData(state);
+  const { branchId, data: branchData } = getBranchTradeEntry(state);
   const rng = makeRng(state.seed, state.turn * 31 + 44);
-  const result: TradeSupplier[] = [];
+  const maxSuppliers = getMaxSuppliersPerTurn(state);
+  const maxProductsPerSupplier = getMaxProductsPerSupplier(state);
 
   const dev = state.macroStats?.development ?? 40;
   const devFactor = 1 - Math.min(0.12, Math.max(-0.12, (dev - 40) * 0.0025));
@@ -330,73 +577,62 @@ export function generateTradeSuppliers(state: GameState): TradeSupplier[] {
   const eligibleProducts = allProducts.filter(p => meetsProductRequirements(state, p));
   const specialMap = getQuarterlySpecialMap(state, eligibleProducts);
 
+  const activeRavenSchedule =
+    state.scheduledWhiteRaven &&
+    state.scheduledWhiteRaven.appearsOnTurn === state.turn &&
+    state.scheduledWhiteRaven.branchId === branchId
+      ? state.scheduledWhiteRaven
+      : null;
+
+  const scheduledRavenDef = activeRavenSchedule
+    ? (branchData.whiteRavens ?? []).find(r => r.id === activeRavenSchedule.ravenId) ?? null
+    : null;
+
+  const builtSuppliers: TradeSupplier[] = [];
+
   if (branchData?.suppliers) {
-    const validSuppliers = branchData.suppliers.filter((s) => {
-      if (s.req?.minRepBranza && state.company.reputation.opiniaBranza < s.req.minRepBranza) return false;
-      if (s.req?.minRepMafia && state.company.reputation.opiniaMafia < s.req.minRepMafia) return false;
-      return true;
+    const validSuppliers = branchData.suppliers.filter(s => {
+      // Gwarantujemy obecność zapowiedzianego dostawcy z Białym Krukiem
+      if (activeRavenSchedule && s.id === activeRavenSchedule.supplierId) return true;
+      return meetsSupplierRequirements(state, s);
     });
 
     for (const sup of validSuppliers) {
-      const supQuality = sup.quality ?? 5;
-      const supBias = sup.priceBias ?? 0.94;
+      const supQuality = sup.quality ?? tierToDefaultQuality(sup.tier);
+      const supBias = sup.priceBias ?? tierToDefaultPriceBias(sup.tier);
+      const hasScheduledRaven = Boolean(
+        activeRavenSchedule && scheduledRavenDef && sup.id === activeRavenSchedule.supplierId
+      );
 
-      // Dobierz produkty przypisane do tego sprzedawcy (ekskluzywne + ogólne)
-      const matchingProducts = eligibleProducts.filter(p => {
-        if (p.exclusiveSupplierId) return p.exclusiveSupplierId === sup.id;
-        if (Array.isArray(p.supplierIds) && p.supplierIds.length > 0) {
-          return p.supplierIds.includes(sup.id);
-        }
-        return true;
-      });
+      const slotsForRegular = hasScheduledRaven
+        ? Math.max(0, maxProductsPerSupplier - 1)
+        : maxProductsPerSupplier;
 
-      const offers: TradeProductOffer[] = matchingProducts
-        .filter(p => {
-          // Biały kruk pojawia się w danej turze z ograniczoną szansą, żeby faktycznie był rzadki
-          const sp = specialMap.get(p.id) ?? null;
-          if (sp === 'bialy_kruk' && p.alwaysSpecial === 'bialy_kruk') {
-            return rng.next() < 0.45;
-          }
-          return true;
-        })
-        .sort(() => rng.next() - 0.5)
-        .slice(0, 3)
-        .map(p =>
-          buildProductOffer(
-            state,
-            sup.id,
-            supBias,
-            p,
-            specialMap.get(p.id) ?? null,
-            devFactor,
-            repDiscount,
-            rng
-          )
-        );
+      const pickedDefs = pickProductsForSupplier(sup, eligibleProducts, slotsForRegular, rng);
+      const offers: TradeProductOffer[] = pickedDefs.map(p =>
+        buildProductOffer(
+          state,
+          sup.id,
+          supBias,
+          p,
+          specialMap.get(p.id) ?? null,
+          devFactor,
+          repDiscount,
+          rng
+        )
+      );
 
-      // Bezpiecznik: gdyby filtrowanie białego kruka wyczyściło listę, bierzemy pierwszy pasujący
-      if (offers.length === 0 && matchingProducts.length > 0) {
-        const fallback = matchingProducts[0];
-        offers.push(
-          buildProductOffer(
-            state,
-            sup.id,
-            supBias,
-            fallback,
-            specialMap.get(fallback.id) ?? null,
-            devFactor,
-            repDiscount,
-            rng
-          )
-        );
+      if (hasScheduledRaven && scheduledRavenDef) {
+        offers.unshift(buildWhiteRavenOffer(state, sup.id, scheduledRavenDef, rng));
       }
 
       if (offers.length > 0) {
-        result.push({
+        builtSuppliers.push({
           id: sup.id,
           name: sup.name,
-          desc: sup.desc,
-          qualityDesc: sup.qualityDesc ?? describeSupplierQuality(supQuality),
+          desc: tierToDefaultDescription(sup),
+          tier: sup.tier,
+          qualityDesc: sup.qualityLabel ?? sup.qualityDesc ?? describeSupplierQuality(supQuality),
           quality: supQuality,
           price: offers[0].buyPrice,
           products: offers,
@@ -406,7 +642,7 @@ export function generateTradeSuppliers(state: GameState): TradeSupplier[] {
     }
   }
 
-  // Oferta od aktywnego konkurenta (nie w stanie wojny)
+  // Okazjonalna oferta od aktywnego konkurenta (nie w stanie wojny)
   const eligibleComps = (state.competitors ?? []).filter(
     c => (c.status ?? 'active') === 'active' && !c.atWarWithPlayer
   );
@@ -424,10 +660,11 @@ export function generateTradeSuppliers(state: GameState): TradeSupplier[] {
       else if (comp.opinionOfPlayer > 60) compBias *= 0.93;
       if (comp.condition < 35) compBias *= 0.84;
 
-      const compPool = eligibleProducts.filter(p => !p.exclusiveSupplierId);
-      const pickedForComp = (compPool.length > 0 ? compPool : eligibleProducts)
-        .sort(() => rng.next() - 0.5)
-        .slice(0, 2);
+      const compPool = eligibleProducts.filter(p => !p.exclusiveSupplierId && !p.isMysteryBag);
+      const pickedForComp = shuffleWithRng(
+        compPool.length > 0 ? compPool : eligibleProducts,
+        rng
+      ).slice(0, Math.min(maxProductsPerSupplier, 3));
 
       const compOffers = pickedForComp.map(p =>
         buildProductOffer(
@@ -443,7 +680,7 @@ export function generateTradeSuppliers(state: GameState): TradeSupplier[] {
       );
 
       const relationWord = describeCompetitorRelation(comp.opinionOfPlayer);
-      result.push({
+      builtSuppliers.push({
         id: `comp_${comp.id}`,
         name: `${comp.name}`,
         desc:
@@ -458,7 +695,17 @@ export function generateTradeSuppliers(state: GameState): TradeSupplier[] {
     }
   }
 
-  return result.sort(() => rng.next() - 0.5).slice(0, 3);
+  // Jeśli w tej turze pojawia się zapowiedziany Biały Kruk — ten dostawca musi znaleźć się w wylosowanej puli
+  if (activeRavenSchedule) {
+    const pinned = builtSuppliers.find(s => s.id === activeRavenSchedule.supplierId);
+    const others = shuffleWithRng(
+      builtSuppliers.filter(s => s.id !== activeRavenSchedule.supplierId),
+      rng
+    );
+    return pinned ? [pinned, ...others].slice(0, maxSuppliers) : others.slice(0, maxSuppliers);
+  }
+
+  return shuffleWithRng(builtSuppliers, rng).slice(0, maxSuppliers);
 }
 
 /**
@@ -473,8 +720,8 @@ export function generateTradeBuyers(state: GameState): TradeBuyer[] {
   const prodRecord = productionData as unknown as Record<string, TradeDataJson>;
 
   const branchData = goodsAct.startsWith('prod_')
-    ? (prodRecord[goodsAct] || tradeRecord[goodsAct] || prodRecord.default || tradeRecord.odziez)
-    : (tradeRecord[goodsAct] || tradeRecord[categoryId] || tradeRecord.odziez);
+    ? (prodRecord[goodsAct] || tradeRecord[goodsAct] || prodRecord.default || tradeRecord.default || tradeRecord.handel_odziez)
+    : (tradeRecord[goodsAct] || tradeRecord[categoryId] || tradeRecord.default || tradeRecord.handel_odziez);
 
   const rng = makeRng(state.seed, state.turn * 43 + 71);
   const result: TradeBuyer[] = [];
@@ -553,7 +800,7 @@ export function generateTradeBuyers(state: GameState): TradeBuyer[] {
     }
   }
 
-  return result.sort(() => rng.next() - 0.5).slice(0, 3);
+  return shuffleWithRng(result, rng).slice(0, 3);
 }
 
 /**
@@ -565,8 +812,9 @@ export function estimateStoredTradeItem(
   resId: string
 ): StoredTradeItemEstimate {
   const priceIndex = getPriceIndex(state);
-  const branchData = getBranchTradeData(state);
+  const { data: branchData } = getBranchTradeEntry(state);
   const allCatalog = getAllCatalogProducts();
+  const allRavens = getAllCatalogWhiteRavens();
   const branchProducts = branchData?.products ?? [];
   const specialMap = getQuarterlySpecialMap(state, branchProducts);
 
@@ -576,30 +824,60 @@ export function estimateStoredTradeItem(
     const qStr = (parts[2] ?? 'q1').replace(/^q/, '');
     const parsedQuality = Math.min(10, Math.max(1, parseInt(qStr, 10) || 1));
 
+    // 1. Sprawdzenie czy to unikalny Biały Kruk
+    const ravenDef =
+      (branchData.whiteRavens ?? []).find(r => r.id === productId) ??
+      allRavens.find(r => r.id === productId);
+
+    if (ravenDef) {
+      const demandFactor = getProductDemandFactor(state, ravenDef.id, 'bialy_kruk');
+      const marketUnitPrice = Math.max(
+        20,
+        Math.round(ravenDef.basePrice * priceIndex * demandFactor * 1.65)
+      );
+      return {
+        resId,
+        productId: ravenDef.id,
+        name: ravenDef.name,
+        quality: ravenDef.quality,
+        demandPercent: Math.round(demandFactor * 100),
+        marketUnitPrice,
+        specialCategory: 'bialy_kruk',
+      };
+    }
+
+    // 2. Standardowy produkt (lub rozpakowany worek)
     const def =
       branchProducts.find(p => p.id === productId) ??
       allCatalog.find(p => p.id === productId);
 
     if (def) {
       const special = specialMap.get(def.id) ?? def.alwaysSpecial ?? null;
-      const demandFactor = getProductDemandFactor(state, def, special);
+      const demandFactor = getProductDemandFactor(state, def.id, special);
 
-      // Premia rynkowa przy sprzedaży kategorii specjalnych (bez sztucznych mnożników x3 na wszystko)
-      let specialSellMod = 1.0;
-      if (special === 'hit_sezonu') specialSellMod = 1.24;
-      else if (special === 'deficytowy') specialSellMod = 1.32;
+      // Skalowanie wartości rynkowej według realnie wylosowanej jakości (szczególnie ważne dla worków 1–10)
+      const qRange = def.qualityRange ?? [def.quality ?? parsedQuality, def.quality ?? parsedQuality];
+      const midQ = (qRange[0] + qRange[1]) / 2;
+      const qualityScale = def.isMysteryBag
+        ? Math.max(0.4, Math.min(2.1, 0.4 + ((parsedQuality - 1) / 9) * 1.7))
+        : Math.max(0.8, Math.min(1.25, 1 + (parsedQuality - midQ) * 0.08));
+
+      // Delikatna marża handlowa + premie dla kategorii specjalnych (bez mnożników x3)
+      let specialSellMod = 1.15;
+      if (special === 'hit_sezonu') specialSellMod = 1.32;
+      else if (special === 'deficytowy') specialSellMod = 1.42;
       else if (special === 'bialy_kruk') specialSellMod = 1.75;
 
       const marketUnitPrice = Math.max(
         5,
-        Math.round(def.basePrice * priceIndex * demandFactor * specialSellMod)
+        Math.round(def.basePrice * priceIndex * demandFactor * qualityScale * specialSellMod)
       );
 
       return {
         resId,
         productId: def.id,
         name: def.name,
-        quality: def.quality,
+        quality: parsedQuality,
         demandPercent: Math.round(demandFactor * 100),
         marketUnitPrice,
         specialCategory: special,
@@ -617,7 +895,7 @@ export function estimateStoredTradeItem(
     };
   }
 
-  // Fallback dla starszych zapisów sprzed aktualizacji produktów (`azjata_1`)
+  // Fallback dla starszych zapisów sprzed aktualizacji produktów
   const legacyParts = resId.split('_');
   const quality = Math.min(10, Math.max(1, parseInt(legacyParts[legacyParts.length - 1], 10) || 1));
   return {
@@ -633,7 +911,7 @@ export function estimateStoredTradeItem(
 
 /**
  * Wylicza ofertową cenę za 1 szt. u konkretnego odbiorcy na podstawie bieżącej ceny rynkowej towaru
- * (bez mnożnika x2–x4 — tylko profil cenowy odbiorcy + lekkie dopasowanie do jakości).
+ * (bez mnożnika x2–x4 — profil cenowy odbiorcy + lekkie dopasowanie do jakości).
  */
 export function calculateBuyerOfferUnitPrice(
   marketUnitPrice: number,
@@ -642,7 +920,6 @@ export function calculateBuyerOfferUnitPrice(
 ): number {
   const bias = buyer.priceBias ?? 1.0;
   const minQ = buyer.req?.minQuality ?? 1;
-  // Towar wyraźnie powyżej progu odbiorcy daje mały bonus (+2% za punkt, max +8%)
   const qualityBonus = Math.min(0.08, Math.max(0, (itemQuality - minQ) * 0.02));
   return Math.max(5, Math.round(marketUnitPrice * bias * (1 + qualityBonus)));
 }
