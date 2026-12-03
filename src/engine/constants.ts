@@ -130,8 +130,14 @@ export const WORKER_CONFIG: Record<ContractType, {
 export const TRADE_OFFER_LIMITS = {
   baseSuppliers: 3,
   baseProductsPerSupplier: 3,
+  baseBuyers: 3,
+  basePriceInquiries: 2,
+  inquiriesPerJuniorAnalyst: 2,
   maxSalesScouts: 5,
   maxProductScouts: 5,
+  maxBuyerScouts: 5,
+  maxJuniorAnalysts: 3,
+  maxSeniorAnalysts: 3,
 } as const;
 
 export const SCOUT_CONFIG: Record<ScoutType, {
@@ -139,18 +145,42 @@ export const SCOUT_CONFIG: Record<ScoutType, {
   description: string;
   wage: number;
   maxCount: number;
+  group: 'scout' | 'analyst';
 }> = {
   sales: {
     label: 'Scout sprzedażowy',
     description: 'Zwiększa liczbę losowanych sprzedawców (dostawców) w turze o +1.',
     wage: 3500,
     maxCount: TRADE_OFFER_LIMITS.maxSalesScouts,
+    group: 'scout',
   },
   product: {
     label: 'Scout produktowy',
     description: 'Zwiększa liczbę losowanych produktów u każdego sprzedawcy w turze o +1.',
     wage: 3500,
     maxCount: TRADE_OFFER_LIMITS.maxProductScouts,
+    group: 'scout',
+  },
+  buyers: {
+    label: 'Scout kupców',
+    description: 'Zwiększa liczbę losowanych potencjalnych kupców (odbiorców) w turze o +1.',
+    wage: 3500,
+    maxCount: TRADE_OFFER_LIMITS.maxBuyerScouts,
+    group: 'scout',
+  },
+  juniorAnalyst: {
+    label: 'Młodszy analityk finansowy',
+    description: 'Zwiększa limit zapytań o dokładną cenę u kupców o +2 na turę (bazowo 2/turę).',
+    wage: 4200,
+    maxCount: TRADE_OFFER_LIMITS.maxJuniorAnalysts,
+    group: 'analyst',
+  },
+  seniorAnalyst: {
+    label: 'Starszy analityk finansowy',
+    description: 'Znacznie zawęża orientacyjne widełki cenowe u wszystkich kupców (każdy tnie rozrzut o ~45%).',
+    wage: 6800,
+    maxCount: TRADE_OFFER_LIMITS.maxSeniorAnalysts,
+    group: 'analyst',
   },
 };
 

@@ -206,7 +206,23 @@ export function Dashboard() {
   ).toFixed(1);
 
   const turnActions = state.turnActions ?? [];
-  const latestAction = turnActions.length > 0 ? turnActions[turnActions.length - 1] : null;
+  const groupedTurnActions = (() => {
+    const map = new Map<string, { entry: (typeof turnActions)[number]; count: number; latestIndex: number }>();
+    turnActions.forEach((entry, index) => {
+      const key = `${entry.category}|${entry.target}|${entry.text}`;
+      const existing = map.get(key);
+      if (existing) {
+        existing.count += 1;
+        existing.latestIndex = index;
+        existing.entry = entry;
+      } else {
+        map.set(key, { entry, count: 1, latestIndex: index });
+      }
+    });
+    return Array.from(map.values()).sort((a, b) => b.latestIndex - a.latestIndex);
+  })();
+  const latestGroup = groupedTurnActions.length > 0 ? groupedTurnActions[0] : null;
+  const latestAction = latestGroup?.entry ?? null;
   const undoCount = state.undoStack?.length ?? 0;
 
   const repRounded = Math.round(state.company.reputation.ogolna);
@@ -710,39 +726,6 @@ export function Dashboard() {
                     </ul>
                   )}
 
-                  {/* Szybkie skróty do głównych ekranów rundy */}
-                  <div className="mt-2 pt-2 border-t border-stone-200 flex flex-wrap items-center gap-1.5">
-                    <span className="text-[11px] text-stone-500 font-semibold mr-1">Szybki skok:</span>
-                    {hasProduction && (
-                      <QuickJumpButton onClick={() => navigateToTarget('production')}>
-                        🏭 Produkcja
-                      </QuickJumpButton>
-                    )}
-                    {hasTrade && (
-                      <>
-                        <QuickJumpButton onClick={() => navigateToTarget('buy')}>
-                          🛒 Kupuj
-                        </QuickJumpButton>
-                        <QuickJumpButton onClick={() => navigateToTarget('sell')}>
-                          💰 Sprzedawaj
-                        </QuickJumpButton>
-                      </>
-                    )}
-                    {hasServices && (
-                      <QuickJumpButton onClick={() => navigateToTarget('services')}>
-                        🛎️ Usługi
-                      </QuickJumpButton>
-                    )}
-                    <QuickJumpButton onClick={() => navigateToTarget('marketing')}>
-                      📣 Marketing
-                    </QuickJumpButton>
-                    <QuickJumpButton onClick={() => navigateToTarget('employees')}>
-                      👥 Pracownicy
-                    </QuickJumpButton>
-                    <QuickJumpButton onClick={() => navigateToTarget('rankings')}>
-                      🏆 Rankingi ({state.interactionPoints} pkt)
-                    </QuickJumpButton>
-                  </div>
                 </div>
               )}
             </div>
@@ -801,74 +784,7 @@ export function Dashboard() {
                       inMafia={state.ceo.inMafia}
                       inventory={state.company.inventory}
                     />
-
-                    {/* Panel szybkich operacji w kwartale */}
-                    <div className="fm-panel overflow-hidden">
-                      <div className="fm-panel-header">
-                        <span>Szybkie akcje kwartału</span>
-                        <span className="font-mono text-[10px] opacity-80">
-                          PKT LIGI: {state.interactionPoints}
-                        </span>
-                      </div>
-                      <div className="p-3 grid grid-cols-2 sm:grid-cols-3 gap-2">
-                        {hasProduction && (
-                          <button
-                            type="button"
-                            onClick={() => selectView('production')}
-                            className="fm-btn p-2.5 text-left"
-                          >
-                            <div className="text-xs font-bold">🏭 Produkcja</div>
-                            <div className="text-[11px] text-stone-500">Partia i zbyt</div>
-                          </button>
-                        )}
-                        {hasTrade && (
-                          <>
-                            <button
-                              type="button"
-                              onClick={() => selectView('buy')}
-                              className="fm-btn p-2.5 text-left"
-                            >
-                              <div className="text-xs font-bold">🛒 Zakupy</div>
-                              <div className="text-[11px] text-stone-500">Towar do magazynu</div>
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => selectView('sell')}
-                              className="fm-btn p-2.5 text-left"
-                            >
-                              <div className="text-xs font-bold">💰 Sprzedaż</div>
-                              <div className="text-[11px] text-stone-500">Kontrahenci</div>
-                            </button>
-                          </>
-                        )}
-                        {hasServices && (
-                          <button
-                            type="button"
-                            onClick={() => selectView('services')}
-                            className="fm-btn p-2.5 text-left"
-                          >
-                            <div className="text-xs font-bold">🛎️ Usługi</div>
-                            <div className="text-[11px] text-stone-500">Stała oferta</div>
-                          </button>
-                        )}
-                        <button
-                          type="button"
-                          onClick={() => selectView('rankings')}
-                          className="fm-btn p-2.5 text-left"
-                        >
-                          <div className="text-xs font-bold">🏆 Rankingi</div>
-                          <div className="text-[11px] text-stone-500">Rywale i sojusze</div>
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => selectView('statistics')}
-                          className="fm-btn p-2.5 text-left"
-                        >
-                          <div className="text-xs font-bold">📊 Finanse</div>
-                          <div className="text-[11px] text-stone-500">Bilans i kredyty</div>
-                        </button>
-                      </div>
-                    </div>
+                 
                   </div>
 
                   {/* Prawa kolumna */}
@@ -1069,18 +985,6 @@ function SidebarItem({
           {badge}
         </span>
       )}
-    </button>
-  );
-}
-
-function QuickJumpButton({ onClick, children }: { onClick: () => void; children: React.ReactNode }) {
-  return (
-    <button
-      type="button"
-      onClick={onClick}
-      className="fm-btn text-[11px] px-2 py-1 font-medium"
-    >
-      {children}
     </button>
   );
 }

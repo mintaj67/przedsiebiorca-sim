@@ -1,7 +1,6 @@
-import type { GameState, Wplywy, Wydatki } from './types';
+import type { GameState, Ideology, Party, Wplywy, Wydatki } from './types';
 import {
   WORKER_CONFIG,
-  SCOUT_CONFIG,
   SKARBOWKA_DECAY_BEZ_UMOWY,
   SKARBOWKA_DECAY_ZLECENIE,
   SKARBOWKA_GAIN_UOP,
@@ -9,9 +8,18 @@ import {
   ACCOUNTANT_BONUS,
 } from './constants';
 import { makeRng } from './rng';
+import partiesData from '../data/parties.json';
 
 const CZYNSZ = 2500;
-const TAX_RATE = 0.15;
+const BASE_TAX_RATE = 0.15;
+
+const IDEOLOGY_TAX_DELTA: Record<Ideology, number> = {
+  radical_left: 0.05,
+  moderate_left: 0.03,
+  center: 0,
+  moderate_right: -0.02,
+  radical_right: -0.04,
+};
 
 export const INITIAL_INFLATION_RATE = 36;
 export const INITIAL_PRICE_INDEX = 0.25;
@@ -75,6 +83,34 @@ function addWydatki(target: Wydatki, src?: Partial<Wydatki>): void {
   target.wydatkiNieplanowane += src.wydatkiNieplanowane ?? 0;
   target.zakupy += src.zakupy ?? 0;
   target.inne += src.inne ?? 0;
+}
+
+/**
+ * Wylicza bieżącą stawkę podatku dochodowego:
+ * - baza 15% + modyfikator ideologii partii premiera,
+ * - jeśli prezydent jest z przeciwnego obozu (kohabitacja), weto łagodzi zmianę rządu o 50%.
+ */
+export function getTaxRate(state: GameState): number {
+  const allParties = partiesData as Party[];
+  const premierParty = state.politics?.premierId
+    ? allParties.find(p => p.id === state.politics.premierId)
+    : undefined;
+
+  const premierDelta = premierParty ? (IDEOLOGY_TAX_DELTA[premierParty.ideology] ?? 0) : 0;
+
+  const presidentPartyId = state.politics?.president?.partyId ?? null;
+  const presidentParty = presidentPartyId
+    ? allParties.find(p => p.id === presidentPartyId)
+    : undefined;
+
+  const presidentDelta = presidentParty ? (IDEOLOGY_TAX_DELTA[presidentParty.ideology] ?? 0) : 0;
+
+  // Kohabitacja: premier i prezydent ciągną podatki w przeciwne strony -> weto łagodzi o połowę
+  const isCohabitation = premierDelta * presidentDelta < 0;
+  const effectiveDelta = isCohabitation ? premierDelta * 0.5 : premierDelta;
+
+  const rawRate = BASE_TAX_RATE + effectiveDelta;
+  return Math.round(Math.max(0.05, Math.min(0.35, rawRate)) * 1000) / 1000;
 }
 
 /**
@@ -216,34 +252,16 @@ export function tickEconomy(state: GameState): GameState {
   const f = c.finances;
   const priceIndex = getPriceIndex(state);
 
-  // Zero darmowej kasy: podatek naliczany wyłącznie od realnego przychodu z działalności w tym kwartale
   const quarterlyRevenue = Math.max(0, f.wplywy.przychodyZDzialalnosci);
 
-  const scouts = c.scouts ?? { sales: 0, product: 0 };
-  const rawScoutWages =
-    (scouts.sales ?? 0) * SCOUT_CONFIG.sales.wage +
-    (scouts.product ?? 0) * SCOUT_CONFIG.product.wage;
-
-  const rawWages =
-    c.employees.bezUmowy * WORKER_CONFIG.bezUmowy.wage +
+  const rawLegalWages =
     c.employees.zlecenie * WORKER_CONFIG.zlecenie.wage +
-    c.employees.uop      * WORKER_CONFIG.uop.wage +
-    rawScoutWages;
+    c.employees.uop      * WORKER_CONFIG.uop.wage;
+  const rawIllegalWages = c.employees.bezUmowy * WORKER_CONFIG.bezUmowy.wage;
 
-  const wages = Math.round(rawWages * priceIndex);
+  const legalWages = Math.round(rawLegalWages * priceIndex);
+  const wages = Math.round((rawLegalWages + rawIllegalWages) * priceIndex);
   const rent = Math.round(CZYNSZ * priceIndex);
-  const taxes = Math.max(0, Math.round(quarterlyRevenue * TAX_RATE));
-
-  // Raty zaciągniętych kredytów pozostają nominalne (inflacja realnie zmniejsza stare długi)
-  let loanPayments = 0;
-  for (const loan of c.loans) {
-    if (loan.remaining <= 0) continue;
-    const installment = loan.remaining / Math.max(1, loan.quartersLeft);
-    const interest = loan.remaining * loan.interestRate;
-    loanPayments += Math.round(installment + interest);
-    loan.remaining = Math.max(0, Math.round(loan.remaining - installment));
-    loan.quartersLeft -= 1;
-  }
 
   let skarbowkaDelta =
     c.employees.bezUmowy * SKARBOWKA_DECAY_BEZ_UMOWY +
@@ -254,6 +272,24 @@ export function tickEconomy(state: GameState): GameState {
   if (c.hasAccountant) {
     skarbowkaDelta += ACCOUNTANT_BONUS;
     accountantCost = Math.round(ACCOUNTANT_COST * priceIndex);
+  }
+
+  // Podatek od DOCHODU: przychód minus koszty uzyskania (zakupy, czynsz, księgowa, legalne pensje)
+  // Pracownicy bez umowy nie tworzą tarczy podatkowej
+  const deductibleCosts = Math.max(0, f.wydatki.zakupy) + rent + accountantCost + legalWages;
+  const taxableIncome = Math.max(0, quarterlyRevenue - deductibleCosts);
+  const taxRate = getTaxRate(state);
+  const taxes = Math.max(0, Math.round(taxableIncome * taxRate));
+
+  // Raty zaciągniętych kredytów pozostają nominalne (inflacja realnie zmniejsza stare długi)
+  let loanPayments = 0;
+  for (const loan of c.loans) {
+    if (loan.remaining <= 0) continue;
+    const installment = loan.remaining / Math.max(1, loan.quartersLeft);
+    const interest = loan.remaining * loan.interestRate;
+    loanPayments += Math.round(installment + interest);
+    loan.remaining = Math.max(0, Math.round(loan.remaining - installment));
+    loan.quartersLeft -= 1;
   }
 
   c.reputation.opiniaSkarbowa = Math.max(0, Math.min(100, c.reputation.opiniaSkarbowa + skarbowkaDelta));

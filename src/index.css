@@ -999,6 +999,7 @@ table th,
 
 /* Pola formularzy i selecty w ciemnych motywach */
 :is(:root:not([data-theme]), [data-theme="default"], [data-theme="futbol_czempion"], [data-theme="miasto_nierzadu"], [data-theme="miasto_leonida"]) :is(
+  input:not([type]),
   input[type="text"],
   input[type="number"],
   input[type="password"],

@@ -611,7 +611,7 @@ describe('sojusze, cynk rynkowy i wojny', () => {
 === PLIK: C:\Users\Laptop\Desktop\przedsiebiorca-sim\src\engine\__tests__\economy.test.ts ===
 import { describe, it, expect } from 'vitest';
 import { createInitialState } from '../initialState';
-import { tickEconomy, scaleByInflation } from '../economy';
+import { tickEconomy, scaleByInflation, getTaxRate } from '../economy';
 import { WORKER_CONFIG } from '../constants';
 import type { GameState } from '../types';
 
@@ -661,19 +661,45 @@ describe('tickEconomy', () => {
     expect(result.company.finances.wydatki.pracownicy).toBe(expected);
   });
 
-  it('nie nalicza podatku gdy przychód z działalności wynosi 0', () => {
+  it('nie nalicza podatku gdy firma ma stratę (koszty >= przychód)', () => {
     const state = makeState();
+    state.company.finances.wplywy.przychodyZDzialalnosci = 2000;
+    state.company.finances.wydatki.zakupy = 2000;
+
     const result = tickEconomy(state);
+
     expect(result.company.finances.wydatki.podatki).toBe(0);
   });
 
-  it('nalicza 15% podatku od faktycznych przychodów z działalności w kwartale', () => {
+  it('nalicza podatek od dochodu (przychód minus zakupy, czynsz i legalne pensje)', () => {
     const state = makeState();
+    state.politics.premierId = null;
+    state.company.employees.uop = 1;
     state.company.finances.wplywy.przychodyZDzialalnosci = 10_000;
+    state.company.finances.wydatki.zakupy = 3_000;
+
+    const rent = scaleByInflation(2500, state);
+    const legalWages = scaleByInflation(WORKER_CONFIG.uop.wage, state);
+    const expectedIncome = 10_000 - 3_000 - rent - legalWages;
+    const expectedTax = Math.round(expectedIncome * getTaxRate(state));
 
     const result = tickEconomy(state);
 
-    expect(result.company.finances.wydatki.podatki).toBe(1500);
+    expect(result.company.finances.wydatki.podatki).toBe(expectedTax);
+  });
+
+  it('wypłaty dla pracowników bez umowy nie obniżają podatku', () => {
+    const state = makeState();
+    state.politics.premierId = null;
+    state.company.employees.bezUmowy = 2;
+    state.company.finances.wplywy.przychodyZDzialalnosci = 10_000;
+
+    const rent = scaleByInflation(2500, state);
+    const expectedTax = Math.round((10_000 - rent) * getTaxRate(state));
+
+    const result = tickEconomy(state);
+
+    expect(result.company.finances.wydatki.podatki).toBe(expectedTax);
   });
 
   it('resetuje bankruptWarningTurns gdy saldo dodatnie', () => {
@@ -1095,6 +1121,7 @@ describe('symulacja headless', () => {
 import type {
   GameState,
   ContractType,
+  ScoutType,
   Pace,
   EventEffects,
   CompanySize,
@@ -1121,6 +1148,7 @@ import {
   ACTIVITY_CHANGE_COOLDOWN,
   BANKRUPT_EMERGENCY_LOAN,
   WORKER_CONFIG,
+  SCOUT_CONFIG,
   COMPANY_EXPANSION_CONFIG,
   BRANCH_COST,
   MAX_NEWS,
@@ -1166,6 +1194,11 @@ const CONTRACT_LABELS: Record<ContractType, string> = {
   bezUmowy: 'bez umowy',
   zlecenie: 'umowa zlecenie',
   uop: 'umowa o pracę',
+};
+
+const SCOUT_LABELS: Record<ScoutType, string> = {
+  sales: 'scout sprzedażowy',
+  product: 'scout produktowy',
 };
 
 const AD_LABELS: Record<'radio' | 'tv' | 'internet', string> = {
@@ -1310,6 +1343,94 @@ export function applyHire(state: GameState, contract: ContractType, delta: numbe
       icon: '👥',
       category: 'Pracownicy',
       text: `Zwolniono ${fired} os. (${CONTRACT_LABELS[contract]}).`,
+      target: 'employees',
+    });
+
+    return s;
+  }
+
+  return state;
+}
+
+export function applyHireScout(state: GameState, scoutType: ScoutType, delta: number): GameState {
+  const scouts = state.company.scouts ?? { sales: 0, product: 0 };
+  const current = scouts[scoutType] ?? 0;
+  const pendingForType = (state.pendingScoutHires ?? [])
+    .filter(h => h.scoutType === scoutType)
+    .reduce((sum, h) => sum + h.count, 0);
+
+  if (delta > 0) {
+    const maxAllowed = SCOUT_CONFIG[scoutType].maxCount;
+    const freeSlots = Math.max(0, maxAllowed - (current + pendingForType));
+    const toHire = Math.min(delta, freeSlots);
+    if (toHire <= 0) return state;
+
+    const s = captureUndoSnapshot(state);
+    if (!s.company.scouts) s.company.scouts = { sales: 0, product: 0 };
+    const nextIdx = (s.pendingScoutHires ?? []).length;
+    s.pendingScoutHires = [
+      ...(s.pendingScoutHires ?? []),
+      {
+        id: `scout_hire_${s.turn}_${nextIdx}_${scoutType}`,
+        scoutType,
+        count: toHire,
+        hiredOnTurn: s.turn,
+      },
+    ];
+
+    recordTurnAction(s, {
+      icon: '🕵️',
+      category: 'Scouci',
+      text: `Zakontraktowano +${toHire} os. (${SCOUT_LABELS[scoutType]}) — rozpoczną pracę w kolejnej turze.`,
+      target: 'employees',
+    });
+
+    return s;
+  }
+
+  if (delta < 0) {
+    const fireWant = Math.abs(delta);
+
+    // Najpierw anulujemy zakontraktowanych jeszcze nieobecnych scoutów
+    if (pendingForType > 0) {
+      const s = captureUndoSnapshot(state);
+      let leftToCancel = Math.min(fireWant, pendingForType);
+      const cancelled = leftToCancel;
+      const nextPending = [];
+      for (const h of s.pendingScoutHires ?? []) {
+        if (h.scoutType === scoutType && leftToCancel > 0) {
+          const take = Math.min(h.count, leftToCancel);
+          leftToCancel -= take;
+          if (h.count - take > 0) {
+            nextPending.push({ ...h, count: h.count - take });
+          }
+        } else {
+          nextPending.push(h);
+        }
+      }
+      s.pendingScoutHires = nextPending;
+
+      recordTurnAction(s, {
+        icon: '🕵️',
+        category: 'Scouci',
+        text: `Anulowano zakontraktowanie ${cancelled} os. (${SCOUT_LABELS[scoutType]}).`,
+        target: 'employees',
+      });
+      return s;
+    }
+
+    const newCount = Math.max(0, current - fireWant);
+    const fired = current - newCount;
+    if (fired <= 0) return state;
+
+    const s = captureUndoSnapshot(state);
+    if (!s.company.scouts) s.company.scouts = { sales: 0, product: 0 };
+    s.company.scouts[scoutType] = newCount;
+
+    recordTurnAction(s, {
+      icon: '🕵️',
+      category: 'Scouci',
+      text: `Zwolniono ${fired} os. (${SCOUT_LABELS[scoutType]}).`,
       target: 'employees',
     });
 
@@ -1779,7 +1900,19 @@ export function buyGoods(
     });
   }
 
-  const resId = `item__${offer.productId}__q${offer.quality}`;
+  // Dla worków „kot w worku” jakość (1–10) losuje się w momencie zakupu
+  let finalQuality = Math.max(1, Math.min(10, offer.quality || 1));
+  if (offer.isMysteryBag) {
+    const qMin = offer.qualityRange?.[0] ?? 1;
+    const qMax = offer.qualityRange?.[1] ?? 10;
+    const bagRng = makeRng(
+      `${s.seed}:mystery-bag:${offer.offerKey}`,
+      s.turn * 101 + (s.tradeBoughtThisTurn ?? 0) * 7 + amount
+    );
+    finalQuality = bagRng.int(qMin, qMax);
+  }
+
+  const resId = `item__${offer.productId}__q${finalQuality}`;
   s.company.resources[resId] = (s.company.resources[resId] || 0) + amount;
   s.tradeBoughtThisTurn = (s.tradeBoughtThisTurn ?? 0) + amount;
 
@@ -1789,10 +1922,12 @@ export function buyGoods(
       (s.tradeOfferPurchasedThisTurn[offer.offerKey] ?? 0) + amount;
   }
 
+  const mysteryNote = offer.isMysteryBag ? ` — wylosowana jakość: ${finalQuality}/10!` : '';
+
   recordTurnAction(s, {
-    icon: '🛒',
+    icon: offer.isMysteryBag ? '🎒' : '🛒',
     category: 'Handel',
-    text: `Kupiono ${amount} szt. "${offer.name}" (${supplier.name}) za ${formatMoney(finalPrice, s)}${allianceDiscount > 0 ? ` (rabat sojuszniczy -${Math.round(allianceDiscount * 100)}%)` : ''}${installments > 1 ? ` w ${installments} ratach` : ''}.`,
+    text: `Kupiono ${amount} szt. "${offer.name}" (${supplier.name}) za ${formatMoney(finalPrice, s)}${allianceDiscount > 0 ? ` (rabat sojuszniczy -${Math.round(allianceDiscount * 100)}%)` : ''}${installments > 1 ? ` w ${installments} ratach` : ''}${mysteryNote}`,
     target: 'buy',
   });
 
@@ -5186,7 +5321,7 @@ export function snapshotPlayer(s: GameState): PlayerSnapshot {
   return { value: me.value, reputation: me.reputation, condition: me.condition, rank: me.rank };
 }
 === PLIK: C:\Users\Laptop\Desktop\przedsiebiorca-sim\src\engine\constants.ts ===
-import type { Ideology, Difficulty, PartySize, CompanySize, ContractType } from './types';
+import type { Ideology, Difficulty, PartySize, CompanySize, ContractType, ScoutType } from './types';
 
 export const REPUTATION_WEIGHTS = {
   branza: 0.15,
@@ -5315,6 +5450,33 @@ export const WORKER_CONFIG: Record<ContractType, {
   },
 };
 
+export const TRADE_OFFER_LIMITS = {
+  baseSuppliers: 3,
+  baseProductsPerSupplier: 3,
+  maxSalesScouts: 5,
+  maxProductScouts: 5,
+} as const;
+
+export const SCOUT_CONFIG: Record<ScoutType, {
+  label: string;
+  description: string;
+  wage: number;
+  maxCount: number;
+}> = {
+  sales: {
+    label: 'Scout sprzedażowy',
+    description: 'Zwiększa liczbę losowanych sprzedawców (dostawców) w turze o +1.',
+    wage: 3500,
+    maxCount: TRADE_OFFER_LIMITS.maxSalesScouts,
+  },
+  product: {
+    label: 'Scout produktowy',
+    description: 'Zwiększa liczbę losowanych produktów u każdego sprzedawcy w turze o +1.',
+    wage: 3500,
+    maxCount: TRADE_OFFER_LIMITS.maxProductScouts,
+  },
+};
+
 export const RUMOR_TEMPLATES = [
   'Coraz głośniej mówi się o: {topic}',
   'Anonimowe źródła donoszą: {topic}',
@@ -5427,7 +5589,7 @@ export function formatMoneyRange(min: number, max: number, ctx: CurrencyContext)
   return `${formatMoney(min, ctx)} – ${formatMoney(max, ctx)}`;
 }
 === PLIK: C:\Users\Laptop\Desktop\przedsiebiorca-sim\src\engine\economy.ts ===
-import type { GameState, Wplywy, Wydatki } from './types';
+import type { GameState, Ideology, Party, Wplywy, Wydatki } from './types';
 import {
   WORKER_CONFIG,
   SKARBOWKA_DECAY_BEZ_UMOWY,
@@ -5437,9 +5599,18 @@ import {
   ACCOUNTANT_BONUS,
 } from './constants';
 import { makeRng } from './rng';
+import partiesData from '../data/parties.json';
 
 const CZYNSZ = 2500;
-const TAX_RATE = 0.15;
+const BASE_TAX_RATE = 0.15;
+
+const IDEOLOGY_TAX_DELTA: Record<Ideology, number> = {
+  radical_left: 0.05,
+  moderate_left: 0.03,
+  center: 0,
+  moderate_right: -0.02,
+  radical_right: -0.04,
+};
 
 export const INITIAL_INFLATION_RATE = 36;
 export const INITIAL_PRICE_INDEX = 0.25;
@@ -5503,6 +5674,34 @@ function addWydatki(target: Wydatki, src?: Partial<Wydatki>): void {
   target.wydatkiNieplanowane += src.wydatkiNieplanowane ?? 0;
   target.zakupy += src.zakupy ?? 0;
   target.inne += src.inne ?? 0;
+}
+
+/**
+ * Wylicza bieżącą stawkę podatku dochodowego:
+ * - baza 15% + modyfikator ideologii partii premiera,
+ * - jeśli prezydent jest z przeciwnego obozu (kohabitacja), weto łagodzi zmianę rządu o 50%.
+ */
+export function getTaxRate(state: GameState): number {
+  const allParties = partiesData as Party[];
+  const premierParty = state.politics?.premierId
+    ? allParties.find(p => p.id === state.politics.premierId)
+    : undefined;
+
+  const premierDelta = premierParty ? (IDEOLOGY_TAX_DELTA[premierParty.ideology] ?? 0) : 0;
+
+  const presidentPartyId = state.politics?.president?.partyId ?? null;
+  const presidentParty = presidentPartyId
+    ? allParties.find(p => p.id === presidentPartyId)
+    : undefined;
+
+  const presidentDelta = presidentParty ? (IDEOLOGY_TAX_DELTA[presidentParty.ideology] ?? 0) : 0;
+
+  // Kohabitacja: premier i prezydent ciągną podatki w przeciwne strony -> weto łagodzi o połowę
+  const isCohabitation = premierDelta * presidentDelta < 0;
+  const effectiveDelta = isCohabitation ? premierDelta * 0.5 : premierDelta;
+
+  const rawRate = BASE_TAX_RATE + effectiveDelta;
+  return Math.round(Math.max(0.05, Math.min(0.35, rawRate)) * 1000) / 1000;
 }
 
 /**
@@ -5644,28 +5843,16 @@ export function tickEconomy(state: GameState): GameState {
   const f = c.finances;
   const priceIndex = getPriceIndex(state);
 
-  // Zero darmowej kasy: podatek naliczany wyłącznie od realnego przychodu z działalności w tym kwartale
   const quarterlyRevenue = Math.max(0, f.wplywy.przychodyZDzialalnosci);
 
-  const rawWages =
-    c.employees.bezUmowy * WORKER_CONFIG.bezUmowy.wage +
+  const rawLegalWages =
     c.employees.zlecenie * WORKER_CONFIG.zlecenie.wage +
     c.employees.uop      * WORKER_CONFIG.uop.wage;
+  const rawIllegalWages = c.employees.bezUmowy * WORKER_CONFIG.bezUmowy.wage;
 
-  const wages = Math.round(rawWages * priceIndex);
+  const legalWages = Math.round(rawLegalWages * priceIndex);
+  const wages = Math.round((rawLegalWages + rawIllegalWages) * priceIndex);
   const rent = Math.round(CZYNSZ * priceIndex);
-  const taxes = Math.max(0, Math.round(quarterlyRevenue * TAX_RATE));
-
-  // Raty zaciągniętych kredytów pozostają nominalne (inflacja realnie zmniejsza stare długi)
-  let loanPayments = 0;
-  for (const loan of c.loans) {
-    if (loan.remaining <= 0) continue;
-    const installment = loan.remaining / Math.max(1, loan.quartersLeft);
-    const interest = loan.remaining * loan.interestRate;
-    loanPayments += Math.round(installment + interest);
-    loan.remaining = Math.max(0, Math.round(loan.remaining - installment));
-    loan.quartersLeft -= 1;
-  }
 
   let skarbowkaDelta =
     c.employees.bezUmowy * SKARBOWKA_DECAY_BEZ_UMOWY +
@@ -5676,6 +5863,24 @@ export function tickEconomy(state: GameState): GameState {
   if (c.hasAccountant) {
     skarbowkaDelta += ACCOUNTANT_BONUS;
     accountantCost = Math.round(ACCOUNTANT_COST * priceIndex);
+  }
+
+  // Podatek od DOCHODU: przychód minus koszty uzyskania (zakupy, czynsz, księgowa, legalne pensje)
+  // Pracownicy bez umowy nie tworzą tarczy podatkowej
+  const deductibleCosts = Math.max(0, f.wydatki.zakupy) + rent + accountantCost + legalWages;
+  const taxableIncome = Math.max(0, quarterlyRevenue - deductibleCosts);
+  const taxRate = getTaxRate(state);
+  const taxes = Math.max(0, Math.round(taxableIncome * taxRate));
+
+  // Raty zaciągniętych kredytów pozostają nominalne (inflacja realnie zmniejsza stare długi)
+  let loanPayments = 0;
+  for (const loan of c.loans) {
+    if (loan.remaining <= 0) continue;
+    const installment = loan.remaining / Math.max(1, loan.quartersLeft);
+    const interest = loan.remaining * loan.interestRate;
+    loanPayments += Math.round(installment + interest);
+    loan.remaining = Math.max(0, Math.round(loan.remaining - installment));
+    loan.quartersLeft -= 1;
   }
 
   c.reputation.opiniaSkarbowa = Math.max(0, Math.min(100, c.reputation.opiniaSkarbowa + skarbowkaDelta));
@@ -5921,6 +6126,7 @@ export function createInitialState(opts: {
       activity: primaryActivity,
       activities: selectedActivities,
       employees: { ...sizeCfg.startingEmployees },
+      scouts: { sales: 0, product: 0 },
       hasAccountant: false,
       inventory: [],
       ownedTools: ['tool_basic'],
@@ -5989,6 +6195,9 @@ export function createInitialState(opts: {
     gameOver: null,
     pendingSales: [],
     pendingComplaints: [],
+    pendingHires: [],
+    pendingScoutHires: [],
+    scheduledWhiteRaven: null,
     activeServiceIds: [],
     turnActions: [],
     productionWorkersUsedThisTurn: 0,
@@ -7421,12 +7630,15 @@ import type {
   TradeProductDefinition,
   TradeProductOffer,
   TradeSpecialCategory,
+  TradeQualityTier,
+  TradeWhiteRavenDefinition,
   Competitor,
 } from './types';
 import { makeRng } from './rng';
 import { getCategoryId } from './competition';
-import { getCompanyActivities } from './activityHelper';
+import { getCompanyActivities, getCategoryIdsForActivities } from './activityHelper';
 import { getPriceIndex, scaleByInflation } from './economy';
+import { TRADE_OFFER_LIMITS, MAX_NEWS } from './constants';
 import tradeData from '../data/trade_data.json';
 import productionData from '../data/production_data.json';
 
@@ -7468,6 +7680,18 @@ export function getRemainingTradeSellLimit(state: GameState): number {
   return Math.max(0, getTradeThroughputLimit(state) - (state.tradeSoldThisTurn ?? 0));
 }
 
+/** Maksymalna liczba sprzedawców (dostawców) losowanych w bieżącej turze: bazowo 3 + scouci sprzedażowi. */
+export function getMaxSuppliersPerTurn(state: GameState): number {
+  const salesScouts = state.company.scouts?.sales ?? 0;
+  return TRADE_OFFER_LIMITS.baseSuppliers + Math.max(0, salesScouts);
+}
+
+/** Maksymalna liczba produktów u każdego sprzedawcy w bieżącej turze: bazowo 3 + scouci produktowi. */
+export function getMaxProductsPerSupplier(state: GameState): number {
+  const productScouts = state.company.scouts?.product ?? 0;
+  return TRADE_OFFER_LIMITS.baseProductsPerSupplier + Math.max(0, productScouts);
+}
+
 export function getRemainingOfferStock(
   state: GameState,
   offer: Pick<TradeProductOffer, 'offerKey' | 'availableStock'>
@@ -7480,12 +7704,20 @@ export function getRemainingOfferStock(
 interface RawSupplierJson {
   id: string;
   name: string;
+  tier?: TradeQualityTier;
   quality?: number;
+  qualityLabel?: string;
   qualityDesc?: string;
   price?: number;
   priceBias?: number;
-  desc: string;
-  req?: { minRepBranza?: number; minRepMafia?: number; minRepPubliczna?: number };
+  desc?: string;
+  req?: {
+    minRep?: number;
+    maxRep?: number;
+    minRepBranza?: number;
+    minRepMafia?: number;
+    minRepPubliczna?: number;
+  };
 }
 
 interface RawBuyerJson {
@@ -7501,9 +7733,11 @@ interface RawBuyerJson {
 }
 
 interface TradeDataJson {
+  _todoDemand?: string;
   suppliers: RawSupplierJson[];
-  buyers: RawBuyerJson[];
+  buyers?: RawBuyerJson[];
   products?: TradeProductDefinition[];
+  whiteRavens?: TradeWhiteRavenDefinition[];
 }
 
 export interface StoredTradeItemEstimate {
@@ -7541,11 +7775,15 @@ export function getGoodsActivityId(state: GameState): string {
   return acts.find(id => id.startsWith('handel_') || id.startsWith('prod_')) || state.company.activity;
 }
 
-function getBranchTradeData(state: GameState): TradeDataJson {
+function getBranchTradeEntry(state: GameState): { branchId: string; data: TradeDataJson } {
   const goodsAct = getGoodsActivityId(state);
   const categoryId = getCategoryId(goodsAct) || '';
   const tradeRecord = tradeData as unknown as Record<string, TradeDataJson>;
-  return tradeRecord[goodsAct] || tradeRecord[categoryId] || tradeRecord.odziez;
+
+  if (tradeRecord[goodsAct]) return { branchId: goodsAct, data: tradeRecord[goodsAct] };
+  if (tradeRecord[categoryId]) return { branchId: categoryId, data: tradeRecord[categoryId] };
+  if (tradeRecord.default) return { branchId: 'default', data: tradeRecord.default };
+  return { branchId: 'handel_odziez', data: tradeRecord.handel_odziez };
 }
 
 function getAllCatalogProducts(): TradeProductDefinition[] {
@@ -7559,12 +7797,53 @@ function getAllCatalogProducts(): TradeProductDefinition[] {
   return Array.from(map.values());
 }
 
+function getAllCatalogWhiteRavens(): TradeWhiteRavenDefinition[] {
+  const tradeRecord = tradeData as unknown as Record<string, TradeDataJson>;
+  const map = new Map<string, TradeWhiteRavenDefinition>();
+  for (const branch of Object.values(tradeRecord)) {
+    for (const r of branch?.whiteRavens ?? []) {
+      map.set(r.id, r);
+    }
+  }
+  return Array.from(map.values());
+}
+
 export function describeSupplierQuality(quality: number): string {
-  if (quality <= 2) return 'Bardzo niska / bazarowa';
+  if (quality <= 2) return 'Jakość słaba';
   if (quality <= 4) return 'Przeciętna, bez szału';
-  if (quality <= 6) return 'Solidny standard rynkowy';
-  if (quality <= 8) return 'Wysoka jakość';
+  if (quality <= 6) return 'Jakość solidna';
+  if (quality <= 8) return 'Wysoka półka';
   return 'Najwyższa półka / premium';
+}
+
+function tierToDefaultQuality(tier?: TradeQualityTier): number {
+  if (tier === 'slaba') return 2;
+  if (tier === 'solidna') return 5;
+  if (tier === 'wysoka') return 9;
+  return 5;
+}
+
+function tierToDefaultPriceBias(tier?: TradeQualityTier): number {
+  if (tier === 'slaba') return 0.90;
+  if (tier === 'solidna') return 0.95;
+  if (tier === 'wysoka') return 1.02;
+  return 0.94;
+}
+
+function tierToDefaultDescription(sup: RawSupplierJson): string {
+  if (sup.desc) return sup.desc;
+  if (sup.tier === 'slaba') {
+    return sup.req?.maxRep !== undefined
+      ? 'Półoficjalne źródło dostępne przy niskiej reputacji firmy.'
+      : 'Tani towar z niższej półki — niska cena zakupu, ale większe ryzyko reklamacji.';
+  }
+  if (sup.tier === 'solidna') {
+    return 'Sprawdzony dostawca ze średniej półki — przyzwoity stosunek jakości do ceny.';
+  }
+  if (sup.tier === 'wysoka') {
+    return 'Renomowany dostawca markowego asortymentu — wymaga wysokiej reputacji firmy.';
+  }
+  return 'Nieprzewidywalny punkt handlowy — trafisz tu pełen przekrój towaru i worki w ciemno.';
 }
 
 export function describeBuyerMinQuality(minQuality: number): string {
@@ -7589,18 +7868,42 @@ function describeCompetitorRelation(opinion: number): string {
   return 'napięte';
 }
 
-function meetsProductRequirements(state: GameState, p: TradeProductDefinition): boolean {
-  if (p.req?.minRepBranza && state.company.reputation.opiniaBranza < p.req.minRepBranza) return false;
-  if (p.req?.minRepPubliczna && state.company.reputation.opiniaPubliczna < p.req.minRepPubliczna) return false;
-  if (p.req?.minRepMafia && state.company.reputation.opiniaMafia < p.req.minRepMafia) return false;
+function meetsSupplierRequirements(state: GameState, s: RawSupplierJson): boolean {
+  const req = s.req;
+  if (!req) return true;
+  const rep = state.company.reputation;
+  if (req.minRep !== undefined && rep.ogolna < req.minRep) return false;
+  if (req.maxRep !== undefined && rep.ogolna > req.maxRep) return false;
+  if (req.minRepBranza !== undefined && rep.opiniaBranza < req.minRepBranza) return false;
+  if (req.minRepPubliczna !== undefined && rep.opiniaPubliczna < req.minRepPubliczna) return false;
+  if (req.minRepMafia !== undefined && rep.opiniaMafia < req.minRepMafia) return false;
   return true;
 }
 
+function meetsProductRequirements(state: GameState, p: TradeProductDefinition): boolean {
+  const req = p.req;
+  if (!req) return true;
+  const rep = state.company.reputation;
+  if (req.minRep !== undefined && rep.ogolna < req.minRep) return false;
+  if (req.maxRep !== undefined && rep.ogolna > req.maxRep) return false;
+  if (req.minRepBranza !== undefined && rep.opiniaBranza < req.minRepBranza) return false;
+  if (req.minRepPubliczna !== undefined && rep.opiniaPubliczna < req.minRepPubliczna) return false;
+  if (req.minRepMafia !== undefined && rep.opiniaMafia < req.minRepMafia) return false;
+  return true;
+}
+
+function shuffleWithRng<T>(items: T[], rng: ReturnType<typeof makeRng>): T[] {
+  const copy = [...items];
+  for (let i = copy.length - 1; i > 0; i--) {
+    const j = rng.int(0, i);
+    [copy[i], copy[j]] = [copy[j], copy[i]];
+  }
+  return copy;
+}
+
 /**
- * Deterministycznie przydziela w bieżącym kwartale statusy specjalne produktom:
- * - 1 HIT SEZONU (wybierany spośród produktów o wysokim popycie w tym kwartale),
- * - 1 TOWAR DEFICYTOWY (z 70% szansą na kwartał),
- * - 1 BIAŁY KRUK (produkty z `alwaysSpecial: 'bialy_kruk'` lub rzadkie losowanie 30%).
+ * Deterministycznie losuje statusy specjalne w bieżącym kwartale (towar deficytowy + opcjonalny hit).
+ * Białe Kruki są planowane osobno z 1-turowym wyprzedzeniem przez `scheduleNextWhiteRaven`.
  */
 function getQuarterlySpecialMap(
   state: GameState,
@@ -7617,63 +7920,39 @@ function getQuarterlySpecialMap(
     }
   }
 
-  const normalPool = products.filter(p => !map.has(p.id));
+  const normalPool = products.filter(p => !map.has(p.id) && !p.isMysteryBag);
   if (normalPool.length === 0) return map;
 
-  // 1. HIT SEZONU — faworyzuje produkty z wysokim popytem w bieżącym kwartale
-  const qIdx = state.quarter - 1;
-  const sortedBySeason = [...normalPool].sort((a, b) => {
-    const da = a.seasonalDemand?.[qIdx] ?? 1;
-    const db = b.seasonalDemand?.[qIdx] ?? 1;
-    return db - da;
-  });
-  const hitCandidates = sortedBySeason.slice(0, Math.min(3, sortedBySeason.length));
-  const hitPick = rng.pick(hitCandidates);
-  if (hitPick) {
-    map.set(hitPick.id, 'hit_sezonu');
-  }
-
-  // 2. TOWAR DEFICYTOWY
-  const afterHit = normalPool.filter(p => !map.has(p.id));
-  if (afterHit.length > 0 && rng.next() < 0.72) {
-    const deficitPick = rng.pick(afterHit);
+  // Losowy TOWAR DEFICYTOWY (ok. 65% szans w kwartale)
+  if (rng.next() < 0.65) {
+    const deficitPick = rng.pick(normalPool);
     if (deficitPick) {
       map.set(deficitPick.id, 'deficytowy');
-    }
-  }
-
-  // 3. Losowy BIAŁY KRUK (jeśli żaden z natury biały kruk nie pasuje lub jako dodatkowa okazja)
-  const hasWhiteRaven = Array.from(map.values()).includes('bialy_kruk');
-  const afterDeficit = normalPool.filter(p => !map.has(p.id));
-  if (!hasWhiteRaven && afterDeficit.length > 0 && rng.next() < 0.35) {
-    const highEnd = afterDeficit.filter(p => p.quality >= 6);
-    const pick = rng.pick(highEnd.length > 0 ? highEnd : afterDeficit);
-    if (pick) {
-      map.set(pick.id, 'bialy_kruk');
     }
   }
 
   return map;
 }
 
+/**
+ * TODO / PRZYPOMNIENIE:
+ * Obecnie popyt na produkty w handlu losowany jest co turę (ok. 70%–140%).
+ * W kolejnej iteracji zamienić losowość na system oparty o pory roku (Q1–Q4),
+ * koniunkturę makroekonomiczną oraz wydarzenia rynkowe.
+ */
 function getProductDemandFactor(
   state: GameState,
-  product: TradeProductDefinition,
+  productId: string,
   special: TradeSpecialCategory | null
 ): number {
-  const qIdx = state.quarter - 1;
-  const baseSeason = product.seasonalDemand?.[qIdx] ?? 1.0;
+  const demandRng = makeRng(`${state.seed}:prod-random-demand:${productId}`, state.turn * 29 + 7);
+  let factor = 0.72 + demandRng.next() * 0.68; // 72% .. 140% losowo co turę
 
-  // Delikatne wahanie koniunktury kwartalnej dla konkretnego produktu (±8%)
-  const swingRng = makeRng(`${state.seed}:prod-swing:${product.id}`, state.turn * 23 + state.quarter);
-  const swing = 0.92 + swingRng.next() * 0.16;
+  if (special === 'hit_sezonu') factor *= 1.3;
+  else if (special === 'deficytowy') factor *= 1.25;
+  else if (special === 'bialy_kruk') factor *= 1.35;
 
-  let specialMod = 1.0;
-  if (special === 'hit_sezonu') specialMod = 1.4;
-  else if (special === 'deficytowy') specialMod = 1.25;
-  else if (special === 'bialy_kruk') specialMod = 1.3;
-
-  return Math.max(0.55, Math.min(2.1, baseSeason * swing * specialMod));
+  return Math.max(0.55, Math.min(2.1, factor));
 }
 
 function buildProductOffer(
@@ -7687,40 +7966,64 @@ function buildProductOffer(
   rng: ReturnType<typeof makeRng>
 ): TradeProductOffer {
   const priceIndex = getPriceIndex(state);
-  const demandFactor = getProductDemandFactor(state, product, special);
+  const demandFactor = getProductDemandFactor(state, product.id, special);
 
-  // Modyfikator ceny zakupu u dostawcy zależny od kategorii specjalnej
+  const qRange: [number, number] = product.qualityRange
+    ? product.qualityRange
+    : [product.quality ?? 5, product.quality ?? 5];
+
+  const isMysteryBag = Boolean(product.isMysteryBag);
+  const rolledQuality = isMysteryBag ? 0 : rng.int(qRange[0], qRange[1]);
+
+  // Lekka korekta ceny w ramach zakresu jakości produktu
+  const midQ = (qRange[0] + qRange[1]) / 2;
+  const qualityPriceMod = isMysteryBag ? 1.0 : 1 + (rolledQuality - midQ) * 0.05;
+
   let specialBuyMod = 1.0;
   let availableStock: number | null = null;
 
   if (special === 'hit_sezonu') {
     specialBuyMod = 1.18;
   } else if (special === 'deficytowy') {
-    specialBuyMod = 1.08;
+    specialBuyMod = 1.12;
     availableStock = rng.int(3, 12);
   } else if (special === 'bialy_kruk') {
-    specialBuyMod = 1.38;
-    availableStock = rng.int(1, 3);
+    specialBuyMod = 1.25;
+    availableStock = rng.int(1, 2);
   }
 
-  // Mały losowy rozrzut cenowy konkretnego dostawcy (±6%)
   const vendorJitter = 0.94 + rng.next() * 0.12;
   const rawBuyPrice =
     product.basePrice *
     priceIndex *
     demandFactor *
     supplierPriceBias *
+    qualityPriceMod *
     specialBuyMod *
     devFactor *
     (1 - repDiscount) *
     vendorJitter;
 
+  const fallbackDesc = isMysteryBag
+    ? 'Kot w worku — realna jakość (1–10) losuje się dopiero po zakupie i otwarciu partii.'
+    : `Asortyment z półki: ${
+        product.tier === 'slaba'
+          ? 'niska jakość'
+          : product.tier === 'solidna'
+            ? 'średnia jakość'
+            : product.tier === 'wysoka'
+              ? 'wysoka jakość'
+              : 'jakość zmienna'
+      }.`;
+
   return {
     offerKey: `${supplierId}__${product.id}`,
     productId: product.id,
     name: product.name,
-    desc: product.desc,
-    quality: product.quality,
+    desc: product.desc ?? fallbackDesc,
+    quality: rolledQuality,
+    qualityRange: qRange,
+    isMysteryBag,
     buyPrice: Math.max(5, Math.round(rawBuyPrice)),
     demandPercent: Math.round(demandFactor * 100),
     specialCategory: special,
@@ -7732,10 +8035,163 @@ function buildProductOffer(
   };
 }
 
+function buildWhiteRavenOffer(
+  state: GameState,
+  supplierId: string,
+  raven: TradeWhiteRavenDefinition,
+  rng: ReturnType<typeof makeRng>
+): TradeProductOffer {
+  const priceIndex = getPriceIndex(state);
+  const demandFactor = getProductDemandFactor(state, raven.id, 'bialy_kruk');
+  const stockMin = raven.stockRange?.[0] ?? 1;
+  const stockMax = raven.stockRange?.[1] ?? 2;
+  const availableStock = rng.int(stockMin, Math.max(stockMin, stockMax));
+  const buyPrice = Math.max(20, Math.round(raven.basePrice * priceIndex * (0.95 + rng.next() * 0.1)));
+
+  return {
+    offerKey: `${supplierId}__${raven.id}`,
+    productId: raven.id,
+    name: raven.name,
+    desc:
+      raven.desc ??
+      'Legendarny unikat zapowiedziany w prasie branżowej. Ściśle limitowana liczba sztuk i premia do reputacji przy sprzedaży.',
+    quality: raven.quality,
+    qualityRange: [raven.quality, raven.quality],
+    isMysteryBag: false,
+    buyPrice,
+    demandPercent: Math.round(demandFactor * 100),
+    specialCategory: 'bialy_kruk',
+    isExclusive: true,
+    availableStock,
+  };
+}
+
+function pickProductsForSupplier(
+  sup: RawSupplierJson,
+  eligibleProducts: TradeProductDefinition[],
+  maxProducts: number,
+  rng: ReturnType<typeof makeRng>
+): TradeProductDefinition[] {
+  const mysteryBags = eligibleProducts.filter(p => p.isMysteryBag);
+  const nonMystery = eligibleProducts.filter(p => !p.isMysteryBag);
+
+  const picked: TradeProductDefinition[] = [];
+  const usedIds = new Set<string>();
+
+  const addOne = (item: TradeProductDefinition | undefined) => {
+    if (!item || usedIds.has(item.id) || picked.length >= maxProducts) return;
+    picked.push(item);
+    usedIds.add(item.id);
+  };
+
+  if (sup.tier === 'losowa') {
+    // Sprzedawcy z grupy „losowa” często mają 1–2 worki i resztę z całej puli
+    const shuffledBags = shuffleWithRng(mysteryBags, rng);
+    const bagTarget = Math.min(shuffledBags.length, rng.next() < 0.55 ? 2 : 1, maxProducts);
+    for (let i = 0; i < bagTarget; i++) {
+      addOne(shuffledBags[i]);
+    }
+    const restPool = shuffleWithRng(
+      eligibleProducts.filter(p => !usedIds.has(p.id)),
+      rng
+    );
+    for (const p of restPool) {
+      if (picked.length >= maxProducts) break;
+      addOne(p);
+    }
+    return picked;
+  }
+
+  // Standardowi sprzedawcy: produkty z własnej półki (lub przypisane przez supplierIds/exclusiveSupplierId)
+  const tierMatched = nonMystery.filter(p => {
+    if (p.exclusiveSupplierId) return p.exclusiveSupplierId === sup.id;
+    if (Array.isArray(p.supplierIds) && p.supplierIds.length > 0) {
+      return p.supplierIds.includes(sup.id);
+    }
+    if (sup.tier && p.tier) return p.tier === sup.tier;
+    return true;
+  });
+
+  // Sporadycznie (12% szansy) nawet zwykły dostawca może dorzucić 1 worek „kot w worku”
+  if (mysteryBags.length > 0 && rng.next() < 0.12) {
+    addOne(rng.pick(mysteryBags));
+  }
+
+  const shuffledTier = shuffleWithRng(tierMatched, rng);
+  for (const p of shuffledTier) {
+    if (picked.length >= maxProducts) break;
+    addOne(p);
+  }
+
+  // Bezpiecznik: gdyby pula własnego tieru była krótsza niż limit ze scoutów produktowych,
+  // nie dublujemy produktów — pokazujemy wszystkie dostępne w tej półce (ew. bez wypychania obcym tierem).
+  if (picked.length === 0 && eligibleProducts.length > 0) {
+    addOne(eligibleProducts[0]);
+  }
+
+  return picked;
+}
+
+/**
+ * Planuje Białego Kruka z 1-turowym wyprzedzeniem i wrzuca artykuł do zakładki Newsy
+ * z portalu branżowego (np. „Przegląd Tekstylny”). Wywoływane w `nextTurn`.
+ */
+export function scheduleNextWhiteRaven(state: GameState): void {
+  // Jeśli zaplanowany Biały Kruk dotyczył poprzedniej tury — wygasł
+  if (state.scheduledWhiteRaven && state.scheduledWhiteRaven.appearsOnTurn < state.turn) {
+    state.scheduledWhiteRaven = null;
+  }
+
+  // Jeśli już jest zaplanowany na tę lub następną turę — nie losujemy kolejnego
+  if (state.scheduledWhiteRaven) return;
+
+  // Tylko dla firm działających w handlu i od tury 2 wzwyż
+  const activeCats = getCategoryIdsForActivities(getCompanyActivities(state.company));
+  if (!activeCats.includes('handel') || state.turn < 2) return;
+
+  const { branchId, data } = getBranchTradeEntry(state);
+  const ravens = data.whiteRavens ?? [];
+  if (ravens.length === 0) return;
+
+  const validSuppliers = (data.suppliers ?? []).filter(s => meetsSupplierRequirements(state, s));
+  if (validSuppliers.length === 0) return;
+
+  const rng = makeRng(`${state.seed}:white-raven-schedule`, state.turn * 53 + 17);
+  // 22% szans na kwartał na zapowiedź Białego Kruka w prasie branżowej
+  if (rng.next() >= 0.22) return;
+
+  const pickedRaven = rng.pick(ravens);
+  const pickedSupplier = rng.pick(validSuppliers);
+  if (!pickedRaven || !pickedSupplier) return;
+
+  state.scheduledWhiteRaven = {
+    branchId,
+    ravenId: pickedRaven.id,
+    supplierId: pickedSupplier.id,
+    supplierName: pickedSupplier.name,
+    appearsOnTurn: state.turn + 1,
+  };
+
+  const body = pickedRaven.portalBody.replaceAll('{{supplierName}}', pickedSupplier.name);
+
+  state.news.unshift({
+    id: `white_raven_hint_${state.turn}_${pickedRaven.id}`,
+    turn: state.turn,
+    year: state.year,
+    quarter: state.quarter,
+    headline: `📰 ${pickedRaven.portalHeadline}`,
+    body,
+    category: 'economy',
+    read: false,
+  });
+  if (state.news.length > MAX_NEWS) state.news.pop();
+}
+
 export function generateTradeSuppliers(state: GameState): TradeSupplier[] {
-  const branchData = getBranchTradeData(state);
+  const { branchId, data: branchData } = getBranchTradeEntry(state);
   const rng = makeRng(state.seed, state.turn * 31 + 44);
-  const result: TradeSupplier[] = [];
+  const maxSuppliers = getMaxSuppliersPerTurn(state);
+  const maxProductsPerSupplier = getMaxProductsPerSupplier(state);
 
   const dev = state.macroStats?.development ?? 40;
   const devFactor = 1 - Math.min(0.12, Math.max(-0.12, (dev - 40) * 0.0025));
@@ -7746,73 +8202,62 @@ export function generateTradeSuppliers(state: GameState): TradeSupplier[] {
   const eligibleProducts = allProducts.filter(p => meetsProductRequirements(state, p));
   const specialMap = getQuarterlySpecialMap(state, eligibleProducts);
 
+  const activeRavenSchedule =
+    state.scheduledWhiteRaven &&
+    state.scheduledWhiteRaven.appearsOnTurn === state.turn &&
+    state.scheduledWhiteRaven.branchId === branchId
+      ? state.scheduledWhiteRaven
+      : null;
+
+  const scheduledRavenDef = activeRavenSchedule
+    ? (branchData.whiteRavens ?? []).find(r => r.id === activeRavenSchedule.ravenId) ?? null
+    : null;
+
+  const builtSuppliers: TradeSupplier[] = [];
+
   if (branchData?.suppliers) {
-    const validSuppliers = branchData.suppliers.filter((s) => {
-      if (s.req?.minRepBranza && state.company.reputation.opiniaBranza < s.req.minRepBranza) return false;
-      if (s.req?.minRepMafia && state.company.reputation.opiniaMafia < s.req.minRepMafia) return false;
-      return true;
+    const validSuppliers = branchData.suppliers.filter(s => {
+      // Gwarantujemy obecność zapowiedzianego dostawcy z Białym Krukiem
+      if (activeRavenSchedule && s.id === activeRavenSchedule.supplierId) return true;
+      return meetsSupplierRequirements(state, s);
     });
 
     for (const sup of validSuppliers) {
-      const supQuality = sup.quality ?? 5;
-      const supBias = sup.priceBias ?? 0.94;
+      const supQuality = sup.quality ?? tierToDefaultQuality(sup.tier);
+      const supBias = sup.priceBias ?? tierToDefaultPriceBias(sup.tier);
+      const hasScheduledRaven = Boolean(
+        activeRavenSchedule && scheduledRavenDef && sup.id === activeRavenSchedule.supplierId
+      );
 
-      // Dobierz produkty przypisane do tego sprzedawcy (ekskluzywne + ogólne)
-      const matchingProducts = eligibleProducts.filter(p => {
-        if (p.exclusiveSupplierId) return p.exclusiveSupplierId === sup.id;
-        if (Array.isArray(p.supplierIds) && p.supplierIds.length > 0) {
-          return p.supplierIds.includes(sup.id);
-        }
-        return true;
-      });
+      const slotsForRegular = hasScheduledRaven
+        ? Math.max(0, maxProductsPerSupplier - 1)
+        : maxProductsPerSupplier;
 
-      const offers: TradeProductOffer[] = matchingProducts
-        .filter(p => {
-          // Biały kruk pojawia się w danej turze z ograniczoną szansą, żeby faktycznie był rzadki
-          const sp = specialMap.get(p.id) ?? null;
-          if (sp === 'bialy_kruk' && p.alwaysSpecial === 'bialy_kruk') {
-            return rng.next() < 0.45;
-          }
-          return true;
-        })
-        .sort(() => rng.next() - 0.5)
-        .slice(0, 3)
-        .map(p =>
-          buildProductOffer(
-            state,
-            sup.id,
-            supBias,
-            p,
-            specialMap.get(p.id) ?? null,
-            devFactor,
-            repDiscount,
-            rng
-          )
-        );
+      const pickedDefs = pickProductsForSupplier(sup, eligibleProducts, slotsForRegular, rng);
+      const offers: TradeProductOffer[] = pickedDefs.map(p =>
+        buildProductOffer(
+          state,
+          sup.id,
+          supBias,
+          p,
+          specialMap.get(p.id) ?? null,
+          devFactor,
+          repDiscount,
+          rng
+        )
+      );
 
-      // Bezpiecznik: gdyby filtrowanie białego kruka wyczyściło listę, bierzemy pierwszy pasujący
-      if (offers.length === 0 && matchingProducts.length > 0) {
-        const fallback = matchingProducts[0];
-        offers.push(
-          buildProductOffer(
-            state,
-            sup.id,
-            supBias,
-            fallback,
-            specialMap.get(fallback.id) ?? null,
-            devFactor,
-            repDiscount,
-            rng
-          )
-        );
+      if (hasScheduledRaven && scheduledRavenDef) {
+        offers.unshift(buildWhiteRavenOffer(state, sup.id, scheduledRavenDef, rng));
       }
 
       if (offers.length > 0) {
-        result.push({
+        builtSuppliers.push({
           id: sup.id,
           name: sup.name,
-          desc: sup.desc,
-          qualityDesc: sup.qualityDesc ?? describeSupplierQuality(supQuality),
+          desc: tierToDefaultDescription(sup),
+          tier: sup.tier,
+          qualityDesc: sup.qualityLabel ?? sup.qualityDesc ?? describeSupplierQuality(supQuality),
           quality: supQuality,
           price: offers[0].buyPrice,
           products: offers,
@@ -7822,7 +8267,7 @@ export function generateTradeSuppliers(state: GameState): TradeSupplier[] {
     }
   }
 
-  // Oferta od aktywnego konkurenta (nie w stanie wojny)
+  // Okazjonalna oferta od aktywnego konkurenta (nie w stanie wojny)
   const eligibleComps = (state.competitors ?? []).filter(
     c => (c.status ?? 'active') === 'active' && !c.atWarWithPlayer
   );
@@ -7840,10 +8285,11 @@ export function generateTradeSuppliers(state: GameState): TradeSupplier[] {
       else if (comp.opinionOfPlayer > 60) compBias *= 0.93;
       if (comp.condition < 35) compBias *= 0.84;
 
-      const compPool = eligibleProducts.filter(p => !p.exclusiveSupplierId);
-      const pickedForComp = (compPool.length > 0 ? compPool : eligibleProducts)
-        .sort(() => rng.next() - 0.5)
-        .slice(0, 2);
+      const compPool = eligibleProducts.filter(p => !p.exclusiveSupplierId && !p.isMysteryBag);
+      const pickedForComp = shuffleWithRng(
+        compPool.length > 0 ? compPool : eligibleProducts,
+        rng
+      ).slice(0, Math.min(maxProductsPerSupplier, 3));
 
       const compOffers = pickedForComp.map(p =>
         buildProductOffer(
@@ -7859,7 +8305,7 @@ export function generateTradeSuppliers(state: GameState): TradeSupplier[] {
       );
 
       const relationWord = describeCompetitorRelation(comp.opinionOfPlayer);
-      result.push({
+      builtSuppliers.push({
         id: `comp_${comp.id}`,
         name: `${comp.name}`,
         desc:
@@ -7874,7 +8320,17 @@ export function generateTradeSuppliers(state: GameState): TradeSupplier[] {
     }
   }
 
-  return result.sort(() => rng.next() - 0.5).slice(0, 3);
+  // Jeśli w tej turze pojawia się zapowiedziany Biały Kruk — ten dostawca musi znaleźć się w wylosowanej puli
+  if (activeRavenSchedule) {
+    const pinned = builtSuppliers.find(s => s.id === activeRavenSchedule.supplierId);
+    const others = shuffleWithRng(
+      builtSuppliers.filter(s => s.id !== activeRavenSchedule.supplierId),
+      rng
+    );
+    return pinned ? [pinned, ...others].slice(0, maxSuppliers) : others.slice(0, maxSuppliers);
+  }
+
+  return shuffleWithRng(builtSuppliers, rng).slice(0, maxSuppliers);
 }
 
 /**
@@ -7889,8 +8345,8 @@ export function generateTradeBuyers(state: GameState): TradeBuyer[] {
   const prodRecord = productionData as unknown as Record<string, TradeDataJson>;
 
   const branchData = goodsAct.startsWith('prod_')
-    ? (prodRecord[goodsAct] || tradeRecord[goodsAct] || prodRecord.default || tradeRecord.odziez)
-    : (tradeRecord[goodsAct] || tradeRecord[categoryId] || tradeRecord.odziez);
+    ? (prodRecord[goodsAct] || tradeRecord[goodsAct] || prodRecord.default || tradeRecord.default || tradeRecord.handel_odziez)
+    : (tradeRecord[goodsAct] || tradeRecord[categoryId] || tradeRecord.default || tradeRecord.handel_odziez);
 
   const rng = makeRng(state.seed, state.turn * 43 + 71);
   const result: TradeBuyer[] = [];
@@ -7969,7 +8425,7 @@ export function generateTradeBuyers(state: GameState): TradeBuyer[] {
     }
   }
 
-  return result.sort(() => rng.next() - 0.5).slice(0, 3);
+  return shuffleWithRng(result, rng).slice(0, 3);
 }
 
 /**
@@ -7981,8 +8437,9 @@ export function estimateStoredTradeItem(
   resId: string
 ): StoredTradeItemEstimate {
   const priceIndex = getPriceIndex(state);
-  const branchData = getBranchTradeData(state);
+  const { data: branchData } = getBranchTradeEntry(state);
   const allCatalog = getAllCatalogProducts();
+  const allRavens = getAllCatalogWhiteRavens();
   const branchProducts = branchData?.products ?? [];
   const specialMap = getQuarterlySpecialMap(state, branchProducts);
 
@@ -7992,30 +8449,60 @@ export function estimateStoredTradeItem(
     const qStr = (parts[2] ?? 'q1').replace(/^q/, '');
     const parsedQuality = Math.min(10, Math.max(1, parseInt(qStr, 10) || 1));
 
+    // 1. Sprawdzenie czy to unikalny Biały Kruk
+    const ravenDef =
+      (branchData.whiteRavens ?? []).find(r => r.id === productId) ??
+      allRavens.find(r => r.id === productId);
+
+    if (ravenDef) {
+      const demandFactor = getProductDemandFactor(state, ravenDef.id, 'bialy_kruk');
+      const marketUnitPrice = Math.max(
+        20,
+        Math.round(ravenDef.basePrice * priceIndex * demandFactor * 1.65)
+      );
+      return {
+        resId,
+        productId: ravenDef.id,
+        name: ravenDef.name,
+        quality: ravenDef.quality,
+        demandPercent: Math.round(demandFactor * 100),
+        marketUnitPrice,
+        specialCategory: 'bialy_kruk',
+      };
+    }
+
+    // 2. Standardowy produkt (lub rozpakowany worek)
     const def =
       branchProducts.find(p => p.id === productId) ??
       allCatalog.find(p => p.id === productId);
 
     if (def) {
       const special = specialMap.get(def.id) ?? def.alwaysSpecial ?? null;
-      const demandFactor = getProductDemandFactor(state, def, special);
+      const demandFactor = getProductDemandFactor(state, def.id, special);
 
-      // Premia rynkowa przy sprzedaży kategorii specjalnych (bez sztucznych mnożników x3 na wszystko)
-      let specialSellMod = 1.0;
-      if (special === 'hit_sezonu') specialSellMod = 1.24;
-      else if (special === 'deficytowy') specialSellMod = 1.32;
+      // Skalowanie wartości rynkowej według realnie wylosowanej jakości (szczególnie ważne dla worków 1–10)
+      const qRange = def.qualityRange ?? [def.quality ?? parsedQuality, def.quality ?? parsedQuality];
+      const midQ = (qRange[0] + qRange[1]) / 2;
+      const qualityScale = def.isMysteryBag
+        ? Math.max(0.4, Math.min(2.1, 0.4 + ((parsedQuality - 1) / 9) * 1.7))
+        : Math.max(0.8, Math.min(1.25, 1 + (parsedQuality - midQ) * 0.08));
+
+      // Delikatna marża handlowa + premie dla kategorii specjalnych (bez mnożników x3)
+      let specialSellMod = 1.15;
+      if (special === 'hit_sezonu') specialSellMod = 1.32;
+      else if (special === 'deficytowy') specialSellMod = 1.42;
       else if (special === 'bialy_kruk') specialSellMod = 1.75;
 
       const marketUnitPrice = Math.max(
         5,
-        Math.round(def.basePrice * priceIndex * demandFactor * specialSellMod)
+        Math.round(def.basePrice * priceIndex * demandFactor * qualityScale * specialSellMod)
       );
 
       return {
         resId,
         productId: def.id,
         name: def.name,
-        quality: def.quality,
+        quality: parsedQuality,
         demandPercent: Math.round(demandFactor * 100),
         marketUnitPrice,
         specialCategory: special,
@@ -8033,7 +8520,7 @@ export function estimateStoredTradeItem(
     };
   }
 
-  // Fallback dla starszych zapisów sprzed aktualizacji produktów (`azjata_1`)
+  // Fallback dla starszych zapisów sprzed aktualizacji produktów
   const legacyParts = resId.split('_');
   const quality = Math.min(10, Math.max(1, parseInt(legacyParts[legacyParts.length - 1], 10) || 1));
   return {
@@ -8049,7 +8536,7 @@ export function estimateStoredTradeItem(
 
 /**
  * Wylicza ofertową cenę za 1 szt. u konkretnego odbiorcy na podstawie bieżącej ceny rynkowej towaru
- * (bez mnożnika x2–x4 — tylko profil cenowy odbiorcy + lekkie dopasowanie do jakości).
+ * (bez mnożnika x2–x4 — profil cenowy odbiorcy + lekkie dopasowanie do jakości).
  */
 export function calculateBuyerOfferUnitPrice(
   marketUnitPrice: number,
@@ -8058,7 +8545,6 @@ export function calculateBuyerOfferUnitPrice(
 ): number {
   const bias = buyer.priceBias ?? 1.0;
   const minQ = buyer.req?.minQuality ?? 1;
-  // Towar wyraźnie powyżej progu odbiorcy daje mały bonus (+2% za punkt, max +8%)
   const qualityBonus = Math.min(0.08, Math.max(0, (itemQuality - minQ) * 0.02));
   return Math.max(5, Math.round(marketUnitPrice * bias * (1 + qualityBonus)));
 }
@@ -8069,7 +8555,7 @@ import { tickEconomy, createEmptyWplywy, createEmptyWydatki } from './economy';
 import { tickPolitics } from './politics';
 import { rollEvents, matchesConditions } from './events';
 import { recomputeReputation } from './reputation';
-import { BANKRUPT_GRACE_TURNS } from './constants';
+import { BANKRUPT_GRACE_TURNS, MAX_NEWS } from './constants';
 import activitiesData from '../data/activities.json';
 import {
   generatePassiveNews,
@@ -8085,6 +8571,7 @@ import {
   recordTurnAction,
   captureUndoSnapshot,
 } from './actions';
+import { scheduleNextWhiteRaven } from './tradeHelper';
 import { startTaxCombat } from './combat';
 import { startChase } from './chase';
 import { tickCompetitors, snapshotPlayer, INTERACTIONS_PER_TURN } from './competition';
@@ -8110,6 +8597,11 @@ const CONTRACT_LABELS: Record<string, string> = {
   bezUmowy: 'bez umowy',
   zlecenie: 'zlecenie',
   uop: 'umowa o pracę',
+};
+
+const SCOUT_LABELS: Record<string, string> = {
+  sales: 'scout sprzedażowy',
+  product: 'scout produktowy',
 };
 
 const signed = (v: number) => `${v > 0 ? '+' : ''}${v.toLocaleString('pl-PL')}`;
@@ -8178,7 +8670,9 @@ export function nextTurn(state: GameState): GameState {
     s.ceo.partySwitchesByPhase[s.phase] = 0;
   }
 
-  // 1b. WCIELENIE ZAKONTRAKTOWANYCH PRACOWNIKÓW Z POPRZEDNIEJ TURY
+  // 1b. WCIELENIE ZAKONTRAKTOWANYCH PRACOWNIKÓW I SCOUTÓW Z POPRZEDNIEJ TURY
+  const joinedSummaryParts: string[] = [];
+
   if (Array.isArray(s.pendingHires) && s.pendingHires.length > 0) {
     const joinedByContract: Record<string, number> = {};
     for (const hire of s.pendingHires) {
@@ -8187,21 +8681,37 @@ export function nextTurn(state: GameState): GameState {
     }
     s.pendingHires = [];
 
-    const summaryParts = Object.entries(joinedByContract).map(
-      ([c, n]) => `+${n} (${CONTRACT_LABELS[c] ?? c})`
-    );
-    if (summaryParts.length > 0) {
-      s.news.unshift({
-        id: `hires_joined_${s.turn}_${s.news.length}`,
-        turn: s.turn,
-        year: s.year,
-        quarter: s.quarter,
-        headline: 'Nowi pracownicy rozpoczęli pracę',
-        body: `Do załogi dołączyli zakontraktowani wcześniej pracownicy: ${summaryParts.join(', ')}. Są już dostępni do pracy, handlu i produkcji.`,
-        category: 'economy',
-        read: false,
-      });
+    for (const [c, n] of Object.entries(joinedByContract)) {
+      joinedSummaryParts.push(`+${n} (${CONTRACT_LABELS[c] ?? c})`);
     }
+  }
+
+  if (Array.isArray(s.pendingScoutHires) && s.pendingScoutHires.length > 0) {
+    if (!s.company.scouts) s.company.scouts = { sales: 0, product: 0 };
+    const joinedByScout: Record<string, number> = {};
+    for (const hire of s.pendingScoutHires) {
+      s.company.scouts[hire.scoutType] = (s.company.scouts[hire.scoutType] ?? 0) + hire.count;
+      joinedByScout[hire.scoutType] = (joinedByScout[hire.scoutType] ?? 0) + hire.count;
+    }
+    s.pendingScoutHires = [];
+
+    for (const [st, n] of Object.entries(joinedByScout)) {
+      joinedSummaryParts.push(`+${n} (${SCOUT_LABELS[st] ?? st})`);
+    }
+  }
+
+  if (joinedSummaryParts.length > 0) {
+    s.news.unshift({
+      id: `hires_joined_${s.turn}_${s.news.length}`,
+      turn: s.turn,
+      year: s.year,
+      quarter: s.quarter,
+      headline: 'Nowi pracownicy rozpoczęli pracę',
+      body: `Do załogi dołączyli zakontraktowani wcześniej pracownicy: ${joinedSummaryParts.join(', ')}. Są już aktywni w firmie.`,
+      category: 'economy',
+      read: false,
+    });
+    if (s.news.length > MAX_NEWS) s.news.pop();
   }
 
   // 2. EKONOMIA, ROZLICZENIA I KONKURENCJA
@@ -8228,9 +8738,9 @@ export function nextTurn(state: GameState): GameState {
   // 3. POLITYKA I EVENTY
   s = tickPolitics(s);
   s.pendingEvents = rollEvents(s);
-    if (s.pendingEvents.length > 0) {
-      s.lastEventTurn = s.turn;
-  }  
+  if (s.pendingEvents.length > 0) {
+    s.lastEventTurn = s.turn;
+  }
   s.company.reputation = recomputeReputation(s);
 
   if (s.bankruptWarningTurns >= BANKRUPT_GRACE_TURNS && s.company.finances.stanKonta < 0) {
@@ -8256,6 +8766,7 @@ export function nextTurn(state: GameState): GameState {
   s.interactionPoints = INTERACTIONS_PER_TURN;
 
   generatePassiveNews(s);
+  scheduleNextWhiteRaven(s);
   checkMafiaInvitation(s);
   checkTaxOfficeNotice(s);
   processExpiredActions(s);
@@ -8390,6 +8901,7 @@ export type Ideology = 'radical_right' | 'moderate_right' | 'center' | 'moderate
 export type PartySize = 'very_small' | 'small' | 'medium' | 'large' | 'very_large';
 export type LegalForm = 'cywilna' | 'zoo' | 'sa' | 'holding';
 export type ContractType = 'bezUmowy' | 'zlecenie' | 'uop';
+export type ScoutType = 'sales' | 'product';
 export type MainCategoryId = 'handel' | 'produkcja' | 'uslugi';
 
 export interface PendingHire {
@@ -8397,6 +8909,26 @@ export interface PendingHire {
   contract: ContractType;
   count: number;
   hiredOnTurn: number;
+}
+
+export interface Scouts {
+  sales: number;
+  product: number;
+}
+
+export interface PendingScoutHire {
+  id: string;
+  scoutType: ScoutType;
+  count: number;
+  hiredOnTurn: number;
+}
+
+export interface ScheduledWhiteRaven {
+  branchId: string;
+  ravenId: string;
+  supplierId: string;
+  supplierName: string;
+  appearsOnTurn: number;
 }
 
 export type TurnActionTarget =
@@ -8513,6 +9045,8 @@ export interface Company {
   /** Wszystkie wybrane podkategorie działalności */
   activities?: string[];
   employees: Employees;
+  /** Scouci handlowi jako osobna rola (sprzedażowi = więcej sprzedawców, produktowi = więcej produktów) */
+  scouts?: Scouts;
   finances: Finances;
   reputation: Reputation;
   loans: Loan[];
@@ -8786,26 +9320,45 @@ export interface ChaseState {
 // --- Handel i Produkcja ---
 export type InstallmentOption = 1 | 2 | 6 | 12 | 24;
 export type TradeSpecialCategory = 'hit_sezonu' | 'deficytowy' | 'bialy_kruk';
+export type TradeQualityTier = 'slaba' | 'solidna' | 'wysoka' | 'losowa';
 
 export interface TradeProductDefinition {
   id: string;
   name: string;
-  desc: string;
+  desc?: string;
   basePrice: number;
-  quality: number;
-  /** Popyt sezonowy dla [Q1 Wiosna, Q2 Lato, Q3 Jesień, Q4 Zima], np. [1.0, 1.35, 0.9, 0.7] */
+  /** Stała jakość (starszy format) lub zakres qualityRange [min, max] */
+  quality?: number;
+  qualityRange?: [number, number];
+  tier?: TradeQualityTier;
+  /** Towar „kot w worku” — jakość 1-10 losowana przy zakupie */
+  isMysteryBag?: boolean;
+  /** Popyt sezonowy dla [Q1 Wiosna, Q2 Lato, Q3 Jesień, Q4 Zima] */
   seasonalDemand?: [number, number, number, number];
   /** Lista dostawców, u których ten produkt może się pojawić */
   supplierIds?: string[];
   /** Jeśli podano, produkt występuje ekskluzywnie u tego jednego dostawcy */
   exclusiveSupplierId?: string;
-  /** Jeśli produkt z natury należy do kategorii specjalnej (np. zawsze biały kruk) */
+  /** Jeśli produkt z natury należy do kategorii specjalnej */
   alwaysSpecial?: TradeSpecialCategory;
   req?: {
+    minRep?: number;
+    maxRep?: number;
     minRepBranza?: number;
     minRepPubliczna?: number;
     minRepMafia?: number;
   };
+}
+
+export interface TradeWhiteRavenDefinition {
+  id: string;
+  name: string;
+  desc?: string;
+  quality: number;
+  basePrice: number;
+  stockRange: [number, number];
+  portalHeadline: string;
+  portalBody: string;
 }
 
 export interface TradeProductOffer {
@@ -8814,9 +9367,11 @@ export interface TradeProductOffer {
   name: string;
   desc: string;
   quality: number;
-  /** Cena zakupu 1 szt. u tego dostawcy (już po inflacji i sezonie) */
+  qualityRange?: [number, number];
+  isMysteryBag?: boolean;
+  /** Cena zakupu 1 szt. u tego dostawcy (już po inflacji i popycie) */
   buyPrice: number;
-  /** Bieżący popyt sezonowy w % (np. 135 oznacza 135%) */
+  /** Bieżący popyt w % (np. 135 oznacza 135%) */
   demandPercent: number;
   /** Specjalna kategoria wylosowana lub przypisana w tym kwartale */
   specialCategory: TradeSpecialCategory | null;
@@ -8830,6 +9385,7 @@ export interface TradeSupplier {
   id: string;
   name: string;
   desc: string;
+  tier?: TradeQualityTier;
   /** Słowne określenie jakości asortymentu tego dostawcy */
   qualityDesc?: string;
   /** @deprecated Zachowane wyłącznie dla kompatybilności starszych pomocników */
@@ -8839,8 +9395,11 @@ export interface TradeSupplier {
   /** Konkretne produkty dostępne u tego dostawcy w bieżącej turze */
   products?: TradeProductOffer[];
   req?: {
+    minRep?: number;
+    maxRep?: number;
     minRepBranza?: number;
     minRepMafia?: number;
+    minRepPubliczna?: number;
   };
 }
 
@@ -8987,11 +9546,6 @@ export interface ActiveWar {
   id: string;
   attackerId: 'player' | string;
   defenderId: 'player' | string;
-  /**
-   * Pasek przewagi wojennej (-100 do +100).
-   * W wojnach z udziałem gracza: > 0 oznacza przewagę gracza, < 0 przewagę wroga.
-   * W wojnach AI-AI: > 0 oznacza przewagę atakującego, < 0 obrońcy.
-   */
   warScore: number;
   startedTurn: number;
   maxTurns: number;
@@ -9095,6 +9649,10 @@ export interface GameState {
   pendingSales: PendingSale[];
   /** Pracownicy zakontraktowani w tej turze — dołączają do załogi w kolejnej turze */
   pendingHires?: PendingHire[];
+  /** Scouci zakontraktowani w tej turze — dołączają w kolejnej turze */
+  pendingScoutHires?: PendingScoutHire[];
+  /** Zaplanowany Biały Kruk zapowiedziany w portalu branżowym z 1-turowym wyprzedzeniem */
+  scheduledWhiteRaven?: ScheduledWhiteRaven | null;
   /** Lista ID usług uruchomionych na stałe przez gracza */
   activeServiceIds?: string[];
   /** @deprecated Zastąpione przez activeServiceIds */
@@ -9209,6 +9767,7 @@ export const createCombatSlice: StateCreator<any, [], [], CombatSlice> = (set, g
 import type { StateCreator } from 'zustand';
 import type {
   ContractType,
+  ScoutType,
   GameState,
   Pace,
   InstallmentOption,
@@ -9231,6 +9790,7 @@ import {
 import {
   undoLastAction as undoLastActionEngine,
   applyHire,
+  applyHireScout,
   applyLoan,
   applyChangeActivity,
   applyJoinParty,
@@ -9283,6 +9843,7 @@ export interface GameSlice {
   changeActivity: (activity: string | string[]) => void;
   takeEmergencyLoan: () => void;
   hireWorker: (contract: ContractType, delta: number) => void;
+  hireScout: (scoutType: ScoutType, delta: number) => void;
   takeLoan: (source: 'bank' | 'szara_strefa', amount: number) => void;
   setPace: (pace: Pace) => void;
   buyOfficeItem: (itemId: string, price: number) => void;
@@ -9386,6 +9947,7 @@ export const createGameSlice: StateCreator<any, [], [], GameSlice> = (set, get) 
     // --- Firma ---
     changeActivity: (activity) => commit((s) => applyChangeActivity(s, activity)),
     hireWorker: (contract, delta) => commit((s) => applyHire(s, contract, delta)),
+    hireScout: (scoutType, delta) => commit((s) => applyHireScout(s, scoutType, delta)),
     setPace: () => commit((s) => applySetPace(s, 'quarter')),
     buyOfficeItem: (itemId, price) => commit((s) => buyOfficeItemEngine(s, itemId, price)),
     toggleAccountant: () => commit(toggleAccountant),
@@ -9702,6 +10264,15 @@ export const useGameStore = create<GameStore>()((set, get, store) => ({
     }
     if (typeof migratedState.company.usePrefix !== 'boolean') {
       migratedState.company.usePrefix = true;
+    }
+    if (!migratedState.company.scouts || typeof migratedState.company.scouts !== 'object') {
+      migratedState.company.scouts = { sales: 0, product: 0 };
+    }
+    if (!Array.isArray(migratedState.pendingScoutHires)) {
+      migratedState.pendingScoutHires = [];
+    }
+    if (migratedState.scheduledWhiteRaven === undefined) {
+      migratedState.scheduledWhiteRaven = null;
     }
     if (!Array.isArray(migratedState.company.finances.history)) {
       migratedState.company.finances.history = [];
@@ -12701,7 +13272,7 @@ export function AchievementsScreen({
   return <div className="p-2">{content}</div>;
 }
 === PLIK: C:\Users\Laptop\Desktop\przedsiebiorca-sim\src\ui\screens\BuyScreen.tsx ===
-import { useState, useMemo } from 'react';
+import { useState, useMemo, useEffect } from 'react';
 import { useGameStore } from '../../store/gameStore';
 import { COMPANY_SIZE_CONFIG } from '../../engine/constants';
 import {
@@ -12709,7 +13280,8 @@ import {
   getTradeThroughputLimit,
   getRemainingTradeBuyLimit,
   getRemainingOfferStock,
-  getSeasonInfo,
+  getMaxSuppliersPerTurn,
+  getMaxProductsPerSupplier,
 } from '../../engine/tradeHelper';
 import { getAllianceTradeDiscount } from '../../engine/competition';
 import { calculateInstallmentPrice } from '../../engine/actions';
@@ -12736,7 +13308,29 @@ const SPECIAL_BADGES: Record<TradeSpecialCategory, { label: string; className: s
 
 export function BuyScreen() {
   const { state, buyGoods, rentWarehouse } = useGameStore();
+  const [selectedSupplierId, setSelectedSupplierId] = useState<string | null>(null);
   const [installmentsByOffer, setInstallmentsByOffer] = useState<Record<string, InstallmentOption>>({});
+
+  useEffect(() => {
+    setSelectedSupplierId(null);
+  }, [state?.turn]);
+
+  const suppliers = useMemo(() => {
+    if (!state) return [];
+    return generateTradeSuppliers(state);
+  }, [
+    state?.seed,
+    state?.turn,
+    state?.quarter,
+    state?.company.reputation,
+    state?.company.activity,
+    state?.company.activities,
+    state?.company.scouts,
+    state?.scheduledWhiteRaven,
+    state?.macroStats?.development,
+    state?.macroStats?.priceIndex,
+    state?.competitors,
+  ]);
 
   if (!state) return null;
 
@@ -12753,21 +13347,16 @@ export function BuyScreen() {
   const boughtThisTurn = state.tradeBoughtThisTurn ?? 0;
   const remainingBuy = getRemainingTradeBuyLimit(state);
   const allianceDiscount = getAllianceTradeDiscount(state);
-  const season = getSeasonInfo(state.quarter);
+  const maxSuppliers = getMaxSuppliersPerTurn(state);
+  const maxProductsPerSupplier = getMaxProductsPerSupplier(state);
 
-  const suppliers = useMemo(() => {
-    return generateTradeSuppliers(state);
-  }, [
-    state.seed,
-    state.turn,
-    state.quarter,
-    state.company.reputation,
-    state.company.activity,
-    state.company.activities,
-    state.macroStats?.development,
-    state.macroStats?.priceIndex,
-    state.competitors,
-  ]);
+  const scheduledRaven = state.scheduledWhiteRaven;
+  const isRavenHereNow = Boolean(scheduledRaven && scheduledRaven.appearsOnTurn === state.turn);
+  const isRavenNextTurn = Boolean(scheduledRaven && scheduledRaven.appearsOnTurn === state.turn + 1);
+
+  const selectedSupplier = selectedSupplierId
+    ? suppliers.find(s => s.id === selectedSupplierId) ?? null
+    : null;
 
   const getInst = (offerKey: string): InstallmentOption => installmentsByOffer[offerKey] ?? 1;
   const setInst = (offerKey: string, val: InstallmentOption) =>
@@ -12780,21 +13369,330 @@ export function BuyScreen() {
     return calculateInstallmentPrice(base, inst);
   };
 
+  // =========================================================================
+  // WIDOK 2: PRODUKTY WYBRANEGO DOSTAWCY
+  // =========================================================================
+  if (selectedSupplier) {
+    const isCompetitor = selectedSupplier.id.startsWith('comp_');
+    const products = selectedSupplier.products ?? [];
+
+    return (
+      <div className="p-4 md:p-6">
+        {/* Górny pasek powrotu i limitów */}
+        <div className="flex flex-col lg:flex-row justify-between items-start lg:items-center gap-3 mb-5">
+          <button
+            type="button"
+            onClick={() => setSelectedSupplierId(null)}
+            className="text-xs sm:text-sm font-semibold text-stone-700 hover:text-stone-900 bg-white border border-stone-300 px-3.5 py-2 rounded-lg shadow-sm transition"
+          >
+            ← Powrót do listy dostawców ({suppliers.length})
+          </button>
+
+          <div className="flex flex-wrap items-center gap-2.5 shrink-0">
+            <div className="bg-white border border-stone-200 rounded-lg px-3.5 py-2 shadow-sm text-right">
+              <div className="text-[10px] text-stone-500 uppercase font-semibold">Limit kupna / kw.</div>
+              <div className={`text-sm font-bold font-mono ${remainingBuy === 0 ? 'text-red-600' : 'text-stone-900'}`}>
+                {boughtThisTurn} / {buyLimit} szt.
+              </div>
+            </div>
+
+            <div className="bg-white border border-stone-200 rounded-lg px-3.5 py-2 shadow-sm text-right">
+              <div className="text-[10px] text-stone-500 uppercase font-semibold">Magazyn</div>
+              <div className={`text-sm font-bold font-mono ${isFull ? 'text-red-600' : 'text-stone-900'}`}>
+                {currentStock} / {capacity} szt.
+              </div>
+            </div>
+
+            <button
+              type="button"
+              onClick={rentWarehouse}
+              disabled={state.company.finances.stanKonta < warehouseCost}
+              className="bg-stone-900 hover:bg-stone-800 text-white px-3.5 py-2 rounded-lg text-xs font-semibold transition disabled:opacity-40"
+            >
+              +50 miejsc ({formatMoney(warehouseCost, state)})
+            </button>
+          </div>
+        </div>
+
+        {/* Nagłówek wybranego dostawcy */}
+        <div
+          className={`bg-white rounded-xl shadow-sm border p-4 mb-5 ${
+            isCompetitor ? 'border-amber-300 bg-amber-50/20' : 'border-stone-200'
+          }`}
+        >
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 mb-1.5">
+            <div className="flex flex-wrap items-center gap-2">
+              <h1 className="text-xl font-bold text-stone-900">{selectedSupplier.name}</h1>
+              {isCompetitor && (
+                <span className="text-[10px] bg-amber-100 text-amber-800 border border-amber-300 px-2 py-0.5 rounded font-bold uppercase">
+                  Konkurencja
+                </span>
+              )}
+              {selectedSupplier.req?.maxRep !== undefined && (
+                <span className="text-[10px] bg-stone-200 text-stone-800 border border-stone-300 px-2 py-0.5 rounded font-bold uppercase">
+                  Niska rep.
+                </span>
+              )}
+              {selectedSupplier.req?.minRep !== undefined && (
+                <span className="text-[10px] bg-emerald-100 text-emerald-900 border border-emerald-300 px-2 py-0.5 rounded font-bold uppercase">
+                  Wysoka rep.
+                </span>
+              )}
+            </div>
+
+            {selectedSupplier.qualityDesc && (
+              <div className="text-xs bg-stone-50 border border-stone-200 rounded px-3 py-1 text-stone-700 shrink-0">
+                <span className="text-stone-500">Jakość asortymentu: </span>
+                <span className="font-semibold text-stone-900">{selectedSupplier.qualityDesc}</span>
+              </div>
+            )}
+          </div>
+          <p className="text-sm text-stone-600">{selectedSupplier.desc}</p>
+        </div>
+
+        {remainingBuy === 0 && (
+          <div className="bg-amber-50 border border-amber-200 text-amber-950 rounded-lg p-3.5 mb-5 text-xs sm:text-sm">
+            ⚠ Wykorzystałeś całą przepustowość zakupową na ten kwartał ({buyLimit} szt.).
+          </div>
+        )}
+
+        {allianceDiscount > 0 && (
+          <div className="bg-emerald-50 border border-emerald-200 text-emerald-950 rounded-lg px-3.5 py-2 mb-5 text-xs">
+            🤝 Aktywny rabat sojuszniczy: <strong>-{Math.round(allianceDiscount * 100)}%</strong> (wliczony w kwoty na przyciskach).
+          </div>
+        )}
+
+        {/* Siatka produktów dostawcy */}
+        <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4">
+          {products.map((offer) => {
+            const offerInst = getInst(offer.offerKey);
+            const remainingOfferStock = getRemainingOfferStock(state, offer);
+            const isSoldOut = remainingOfferStock !== null && remainingOfferStock <= 0;
+            const isMystery = Boolean(offer.isMysteryBag);
+
+            const maxCanBuyNow = Math.min(
+              freeWarehouse,
+              remainingBuy,
+              remainingOfferStock ?? Number.MAX_SAFE_INTEGER
+            );
+
+            const cost1 = calcTotal(offer.buyPrice, 1, offerInst);
+            const cost10 = calcTotal(offer.buyPrice, 10, offerInst);
+            const cost50 = calcTotal(offer.buyPrice, 50, offerInst);
+            const costAllLimited =
+              remainingOfferStock !== null && remainingOfferStock > 1
+                ? calcTotal(offer.buyPrice, Math.min(remainingOfferStock, maxCanBuyNow), offerInst)
+                : 0;
+
+            const badge = offer.specialCategory ? SPECIAL_BADGES[offer.specialCategory] : null;
+            const demandColor =
+              offer.demandPercent >= 120
+                ? 'text-emerald-700'
+                : offer.demandPercent <= 85
+                  ? 'text-red-700'
+                  : 'text-stone-800';
+
+            return (
+              <div
+                key={offer.offerKey}
+                className={`rounded-xl border p-4 flex flex-col justify-between shadow-sm text-xs ${
+                  isSoldOut
+                    ? 'bg-stone-100 border-stone-200 opacity-60'
+                    : offer.specialCategory === 'bialy_kruk'
+                      ? 'bg-purple-50/50 border-purple-300'
+                      : offer.specialCategory === 'hit_sezonu'
+                        ? 'bg-orange-50/40 border-orange-200'
+                        : offer.specialCategory === 'deficytowy'
+                          ? 'bg-red-50/40 border-red-200'
+                          : isMystery
+                            ? 'bg-indigo-50/40 border-indigo-200'
+                            : 'bg-white border-stone-200'
+                }`}
+              >
+                <div>
+                  <div className="flex flex-wrap items-center gap-1.5 mb-1.5">
+                    <span className="font-bold text-stone-900 text-base">{offer.name}</span>
+                    {badge && (
+                      <span className={`text-[10px] font-bold px-1.5 py-0.5 rounded border ${badge.className}`}>
+                        {badge.label}
+                      </span>
+                    )}
+                    {isMystery && (
+                      <span className="text-[10px] font-bold px-1.5 py-0.5 rounded border bg-indigo-100 text-indigo-900 border-indigo-300">
+                        🎒 KOT W WORKU
+                      </span>
+                    )}
+                    {offer.isExclusive && offer.specialCategory !== 'bialy_kruk' && (
+                      <span className="text-[10px] font-bold px-1.5 py-0.5 rounded border bg-amber-50 text-amber-900 border-amber-300">
+                        ★ Ekskluzywny
+                      </span>
+                    )}
+                  </div>
+
+                  <p className="text-xs text-stone-600 mb-3">{offer.desc}</p>
+
+                  {/* Twarde parametry produktu */}
+                  <div className="grid grid-cols-3 gap-2 bg-stone-50 border border-stone-200 rounded-lg p-2.5 mb-3 text-center">
+                    <div>
+                      <div className="text-[10px] text-stone-500 uppercase">Jakość</div>
+                      {isMystery ? (
+                        <div className="font-mono font-bold text-sm text-indigo-800" title="Losowana po zakupie">
+                          ? (1–10)
+                        </div>
+                      ) : (
+                        <div className="font-mono font-bold text-sm text-blue-800">{offer.quality}/10</div>
+                      )}
+                    </div>
+                    <div>
+                      <div className="text-[10px] text-stone-500 uppercase">Popyt</div>
+                      <div className={`font-mono font-bold text-sm ${demandColor}`}>{offer.demandPercent}%</div>
+                    </div>
+                    <div>
+                      <div className="text-[10px] text-stone-500 uppercase">Cena / szt.</div>
+                      <div className="font-mono font-bold text-sm text-stone-900">
+                        {formatMoney(offer.buyPrice, state)}
+                      </div>
+                    </div>
+                  </div>
+
+                  {remainingOfferStock !== null && (
+                    <div className="text-xs font-semibold text-red-800 mb-3">
+                      {isSoldOut
+                        ? 'Wyprzedano u tego dostawcy w tej turze.'
+                        : `Ograniczony zapas u dostawcy: ${remainingOfferStock} / ${offer.availableStock} szt.`}
+                    </div>
+                  )}
+                </div>
+
+                {!isSoldOut && (
+                  <div>
+                    <div className="mb-2.5">
+                      <div className="text-[10px] text-stone-500 uppercase font-semibold mb-1">
+                        Liczba rat:
+                      </div>
+                      <div className="grid grid-cols-5 gap-1">
+                        {INSTALLMENT_OPTIONS.map((inst) => (
+                          <button
+                            key={inst}
+                            type="button"
+                            onClick={() => setInst(offer.offerKey, inst)}
+                            className={`py-1 rounded text-[10px] font-semibold border transition ${
+                              offerInst === inst
+                                ? 'bg-stone-900 text-white border-stone-900'
+                                : 'bg-white text-stone-700 border-stone-300 hover:bg-stone-100'
+                            }`}
+                          >
+                            {inst === 1 ? '1 (Got.)' : `${inst}r.`}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+
+                    <div className="space-y-1.5">
+                      <button
+                        type="button"
+                        onClick={() => buyGoods(selectedSupplier, offer, 1, offerInst)}
+                        disabled={
+                          maxCanBuyNow < 1 ||
+                          (offerInst === 1 && state.company.finances.stanKonta < cost1)
+                        }
+                        className="w-full flex justify-between items-center bg-white hover:bg-stone-100 border border-stone-300 px-3 py-2 rounded-lg transition disabled:opacity-40"
+                      >
+                        <span className="font-bold">Kup 1 szt.</span>
+                        <span className="font-mono font-semibold">{formatMoney(cost1, state)}</span>
+                      </button>
+
+                      {remainingOfferStock !== null ? (
+                        remainingOfferStock > 1 && maxCanBuyNow > 1 && (
+                          <button
+                            type="button"
+                            onClick={() =>
+                              buyGoods(
+                                selectedSupplier,
+                                offer,
+                                Math.min(remainingOfferStock, maxCanBuyNow),
+                                offerInst
+                              )
+                            }
+                            disabled={
+                              offerInst === 1 && state.company.finances.stanKonta < costAllLimited
+                            }
+                            className="w-full flex justify-between items-center bg-blue-700 hover:bg-blue-800 text-white px-3 py-2 rounded-lg font-semibold transition disabled:opacity-40"
+                          >
+                            <span>Kup maks. ({Math.min(remainingOfferStock, maxCanBuyNow)} szt.)</span>
+                            <span className="font-mono font-bold">
+                              {formatMoney(costAllLimited, state)}
+                            </span>
+                          </button>
+                        )
+                      ) : (
+                        <>
+                          <button
+                            type="button"
+                            onClick={() => buyGoods(selectedSupplier, offer, 10, offerInst)}
+                            disabled={
+                              maxCanBuyNow < 10 ||
+                              (offerInst === 1 && state.company.finances.stanKonta < cost10)
+                            }
+                            className="w-full flex justify-between items-center bg-blue-50 hover:bg-blue-100 border border-blue-200 text-blue-950 px-3 py-2 rounded-lg transition disabled:opacity-40"
+                          >
+                            <div>
+                              <span className="font-bold">Kup 10 szt.</span>
+                              <span className="text-[10px] text-blue-700 font-semibold ml-1.5 bg-blue-100 px-1.5 py-0.5 rounded">
+                                -10%
+                              </span>
+                            </div>
+                            <span className="font-mono font-bold">{formatMoney(cost10, state)}</span>
+                          </button>
+
+                          <button
+                            type="button"
+                            onClick={() => buyGoods(selectedSupplier, offer, 50, offerInst)}
+                            disabled={
+                              maxCanBuyNow < 50 ||
+                              (offerInst === 1 && state.company.finances.stanKonta < cost50)
+                            }
+                            className="w-full flex justify-between items-center bg-blue-700 hover:bg-blue-800 text-white px-3 py-2 rounded-lg font-semibold transition disabled:opacity-40"
+                          >
+                            <div>
+                              <span className="font-bold">Kup 50 szt.</span>
+                              <span className="text-[10px] text-blue-200 font-semibold ml-1.5 bg-blue-800/80 px-1.5 py-0.5 rounded">
+                                -25%
+                              </span>
+                            </div>
+                            <span className="font-mono font-bold">{formatMoney(cost50, state)}</span>
+                          </button>
+                        </>
+                      )}
+                    </div>
+                  </div>
+                )}
+              </div>
+            );
+          })}
+        </div>
+      </div>
+    );
+  }
+
+  // =========================================================================
+  // WIDOK 1: PRZEGLĄD KONTRAHENTÓW (DOSTAWCÓW)
+  // =========================================================================
   return (
     <div className="p-4 md:p-6">
       <div className="flex flex-col lg:flex-row justify-between items-start lg:items-center mb-6 gap-3">
         <div>
           <h1 className="text-2xl font-bold">🛒 Kupuj Towar (Dostawcy)</h1>
           <p className="text-sm text-stone-600">
-            Wybieraj konkretne produkty pod bieżący sezon ({season.icon} <b>{season.name}</b>). Ceny i popyt zmieniają się co kwartał.
+            Dostępni dostawcy w tym kwartale: <strong>{suppliers.length}</strong> (limit: {maxSuppliers} dost., do {maxProductsPerSupplier} prod. u każdego). Kliknij kontrahenta, aby zobaczyć jego asortyment.
           </p>
         </div>
 
         <div className="flex flex-wrap items-center gap-2.5 shrink-0">
           <div className="bg-white border border-stone-200 rounded-lg px-3.5 py-2 shadow-sm text-right">
-            <div className="text-[10px] text-stone-500 uppercase font-semibold">Pora roku</div>
-            <div className="text-base font-bold text-stone-900">
-              {season.icon} {season.name}
+            <div className="text-[10px] text-stone-500 uppercase font-semibold">Dostawcy / kw.</div>
+            <div className="text-base font-bold font-mono text-stone-900">
+              {suppliers.length} / {maxSuppliers}
             </div>
           </div>
 
@@ -12813,6 +13711,7 @@ export function BuyScreen() {
           </div>
 
           <button
+            type="button"
             onClick={rentWarehouse}
             disabled={state.company.finances.stanKonta < warehouseCost}
             className="bg-stone-900 hover:bg-stone-800 text-white px-3.5 py-2.5 rounded-lg text-xs font-semibold transition disabled:opacity-40"
@@ -12822,6 +13721,31 @@ export function BuyScreen() {
         </div>
       </div>
 
+      {isRavenHereNow && scheduledRaven && (
+        <div className="bg-purple-50 border border-purple-300 text-purple-950 rounded-lg p-3.5 mb-5 text-xs sm:text-sm flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+          <div>
+            💎 <strong>Biały Kruk na rynku!</strong> Zgodnie z doniesieniami portalu branżowego, u dostawcy{' '}
+            <strong>{scheduledRaven.supplierName}</strong> czeka limitowana partia unikatu.
+          </div>
+          {suppliers.some(s => s.id === scheduledRaven.supplierId) && (
+            <button
+              type="button"
+              onClick={() => setSelectedSupplierId(scheduledRaven.supplierId)}
+              className="px-3 py-1.5 rounded bg-purple-700 hover:bg-purple-800 text-white text-xs font-bold shrink-0"
+            >
+              Otwórz ofertę →
+            </button>
+          )}
+        </div>
+      )}
+
+      {isRavenNextTurn && scheduledRaven && (
+        <div className="bg-indigo-50 border border-indigo-200 text-indigo-950 rounded-lg p-3.5 mb-5 text-xs sm:text-sm">
+          📰 <strong>Zapowiedź z prasy branżowej:</strong> w przyszłym kwartale u dostawcy{' '}
+          <strong>{scheduledRaven.supplierName}</strong> ma pojawić się Biały Kruk.
+        </div>
+      )}
+
       {remainingBuy === 0 && (
         <div className="bg-amber-50 border border-amber-200 text-amber-950 rounded-lg p-3.5 mb-5 text-xs sm:text-sm">
           ⚠ Wykorzystałeś całą przepustowość zakupową na ten kwartał ({buyLimit} szt.). Zatrudnij więcej pracowników w zakładce <b>Pracownicy</b>, aby zwiększyć limit obrotu.
@@ -12830,233 +13754,91 @@ export function BuyScreen() {
 
       {allianceDiscount > 0 && (
         <div className="bg-emerald-50 border border-emerald-200 text-emerald-950 rounded-lg px-3.5 py-2 mb-5 text-xs">
-          🤝 Aktywny rabat sojuszniczy: <strong>-{Math.round(allianceDiscount * 100)}%</strong> (wliczony w kwoty na przyciskach poniżej).
+          🤝 Aktywny rabat sojuszniczy: <strong>-{Math.round(allianceDiscount * 100)}%</strong> u wszystkich dostawców.
         </div>
       )}
 
-      <div className="grid grid-cols-1 lg:grid-cols-3 gap-5">
+      {/* Karty kontrahentów — bez listy produktów w środku */}
+      <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
         {suppliers.map((sup) => {
           const isCompetitor = sup.id.startsWith('comp_');
           const products = sup.products ?? [];
+          const hasWhiteRaven = products.some(p => p.specialCategory === 'bialy_kruk');
+          const hasDeficit = products.some(p => p.specialCategory === 'deficytowy');
+          const hasMystery = products.some(p => p.isMysteryBag);
 
           return (
-            <div
+            <button
               key={sup.id}
-              className={`bg-white rounded-lg shadow-sm border p-4 flex flex-col justify-between ${
-                isCompetitor ? 'border-amber-300 bg-amber-50/20' : 'border-stone-200'
+              type="button"
+              onClick={() => setSelectedSupplierId(sup.id)}
+              className={`text-left bg-white rounded-xl shadow-sm border p-4 flex flex-col justify-between transition hover:shadow-md hover:-translate-y-0.5 ${
+                hasWhiteRaven
+                  ? 'border-purple-400 bg-purple-50/20 hover:border-purple-500'
+                  : isCompetitor
+                    ? 'border-amber-300 bg-amber-50/20 hover:border-amber-400'
+                    : 'border-stone-200 hover:border-stone-400'
               }`}
             >
-              {/* Nagłówek kontrahenta — wyłącznie opisy słowne */}
-              <div className="mb-3">
-                <div className="flex justify-between items-start gap-2 mb-1">
+              <div>
+                <div className="flex justify-between items-start gap-2 mb-1.5">
                   <h3 className="font-bold text-base text-stone-900">{sup.name}</h3>
-                  {isCompetitor && (
-                    <span className="text-[10px] bg-amber-100 text-amber-800 border border-amber-300 px-1.5 py-0.5 rounded font-bold uppercase shrink-0">
-                      Konkurencja
-                    </span>
-                  )}
+                  <div className="flex flex-wrap gap-1 justify-end shrink-0">
+                    {isCompetitor && (
+                      <span className="text-[10px] bg-amber-100 text-amber-800 border border-amber-300 px-1.5 py-0.5 rounded font-bold uppercase">
+                        Konkurencja
+                      </span>
+                    )}
+                    {sup.req?.maxRep !== undefined && (
+                      <span className="text-[10px] bg-stone-200 text-stone-800 border border-stone-300 px-1.5 py-0.5 rounded font-bold uppercase">
+                        Niska rep.
+                      </span>
+                    )}
+                    {sup.req?.minRep !== undefined && (
+                      <span className="text-[10px] bg-emerald-100 text-emerald-900 border border-emerald-300 px-1.5 py-0.5 rounded font-bold uppercase">
+                        Wysoka rep.
+                      </span>
+                    )}
+                  </div>
                 </div>
-                <p className="text-xs text-stone-600 mb-2">{sup.desc}</p>
+
+                <p className="text-xs text-stone-600 mb-3 min-h-[32px]">{sup.desc}</p>
+
                 {sup.qualityDesc && (
-                  <div className="text-xs bg-stone-50 border border-stone-200 rounded px-2.5 py-1.5 text-stone-700">
+                  <div className="text-xs bg-stone-50 border border-stone-200 rounded-lg px-2.5 py-1.5 text-stone-700 mb-3">
                     <span className="text-stone-500">Jakość asortymentu: </span>
                     <span className="font-semibold text-stone-900">{sup.qualityDesc}</span>
                   </div>
                 )}
+
+                {(hasWhiteRaven || hasDeficit || hasMystery) && (
+                  <div className="flex flex-wrap gap-1.5 mb-3">
+                    {hasWhiteRaven && (
+                      <span className="text-[10px] font-bold px-2 py-0.5 rounded border bg-purple-100 text-purple-900 border-purple-300">
+                        💎 Biały Kruk
+                      </span>
+                    )}
+                    {hasDeficit && (
+                      <span className="text-[10px] font-bold px-2 py-0.5 rounded border bg-red-100 text-red-900 border-red-300">
+                        ⚠️ Towar deficytowy
+                      </span>
+                    )}
+                    {hasMystery && (
+                      <span className="text-[10px] font-bold px-2 py-0.5 rounded border bg-indigo-100 text-indigo-900 border-indigo-300">
+                        🎒 Kot w worku
+                      </span>
+                    )}
+                  </div>
+                )}
               </div>
 
-              {/* Konkretne produkty z cyferkami */}
-              <div className="space-y-3 border-t border-stone-100 pt-3">
-                {products.map((offer) => {
-                  const offerInst = getInst(offer.offerKey);
-                  const remainingOfferStock = getRemainingOfferStock(state, offer);
-                  const isSoldOut = remainingOfferStock !== null && remainingOfferStock <= 0;
-
-                  const maxCanBuyNow = Math.min(
-                    freeWarehouse,
-                    remainingBuy,
-                    remainingOfferStock ?? Number.MAX_SAFE_INTEGER
-                  );
-
-                  const cost1 = calcTotal(offer.buyPrice, 1, offerInst);
-                  const cost10 = calcTotal(offer.buyPrice, 10, offerInst);
-                  const cost50 = calcTotal(offer.buyPrice, 50, offerInst);
-                  const costAllLimited =
-                    remainingOfferStock !== null && remainingOfferStock > 1
-                      ? calcTotal(offer.buyPrice, Math.min(remainingOfferStock, maxCanBuyNow), offerInst)
-                      : 0;
-
-                  const badge = offer.specialCategory ? SPECIAL_BADGES[offer.specialCategory] : null;
-                  const demandColor =
-                    offer.demandPercent >= 120
-                      ? 'text-emerald-700'
-                      : offer.demandPercent <= 85
-                        ? 'text-red-700'
-                        : 'text-stone-800';
-
-                  return (
-                    <div
-                      key={offer.offerKey}
-                      className={`rounded-lg border p-3 text-xs ${
-                        isSoldOut
-                          ? 'bg-stone-100 border-stone-200 opacity-60'
-                          : offer.specialCategory === 'bialy_kruk'
-                            ? 'bg-purple-50/40 border-purple-200'
-                            : offer.specialCategory === 'hit_sezonu'
-                              ? 'bg-orange-50/40 border-orange-200'
-                              : offer.specialCategory === 'deficytowy'
-                                ? 'bg-red-50/40 border-red-200'
-                                : 'bg-stone-50 border-stone-200'
-                      }`}
-                    >
-                      <div className="flex flex-wrap items-center gap-1.5 mb-1">
-                        <span className="font-bold text-stone-900 text-sm">{offer.name}</span>
-                        {badge && (
-                          <span className={`text-[10px] font-bold px-1.5 py-0.5 rounded border ${badge.className}`}>
-                            {badge.label}
-                          </span>
-                        )}
-                        {offer.isExclusive && (
-                          <span className="text-[10px] font-bold px-1.5 py-0.5 rounded border bg-amber-50 text-amber-900 border-amber-300">
-                            ★ Ekskluzywny
-                          </span>
-                        )}
-                      </div>
-
-                      <p className="text-[11px] text-stone-600 mb-2">{offer.desc}</p>
-
-                      {/* Twarde cyferki produktu */}
-                      <div className="grid grid-cols-3 gap-1.5 bg-white border border-stone-200 rounded p-2 mb-2 text-center">
-                        <div>
-                          <div className="text-[10px] text-stone-500">Jakość</div>
-                          <div className="font-mono font-bold text-blue-800">{offer.quality}/10</div>
-                        </div>
-                        <div>
-                          <div className="text-[10px] text-stone-500">Popyt ({season.icon})</div>
-                          <div className={`font-mono font-bold ${demandColor}`}>{offer.demandPercent}%</div>
-                        </div>
-                        <div>
-                          <div className="text-[10px] text-stone-500">Cena / 1 szt.</div>
-                          <div className="font-mono font-bold text-stone-900">
-                            {formatMoney(offer.buyPrice, state)}
-                          </div>
-                        </div>
-                      </div>
-
-                      {remainingOfferStock !== null && (
-                        <div className="text-[11px] font-semibold text-red-800 mb-2">
-                          {isSoldOut
-                            ? 'Wyprzedano u tego dostawcy w tej turze.'
-                            : `Ograniczony zapas u dostawcy: ${remainingOfferStock} / ${offer.availableStock} szt.`}
-                        </div>
-                      )}
-
-                      {!isSoldOut && (
-                        <>
-                          {/* Wybór liczby rat */}
-                          <div className="mb-2">
-                            <div className="text-[10px] text-stone-500 uppercase font-semibold mb-1">
-                              Liczba rat:
-                            </div>
-                            <div className="grid grid-cols-5 gap-1">
-                              {INSTALLMENT_OPTIONS.map((inst) => (
-                                <button
-                                  key={inst}
-                                  type="button"
-                                  onClick={() => setInst(offer.offerKey, inst)}
-                                  className={`py-1 rounded text-[10px] font-semibold border transition ${
-                                    offerInst === inst
-                                      ? 'bg-stone-900 text-white border-stone-900'
-                                      : 'bg-white text-stone-700 border-stone-300 hover:bg-stone-100'
-                                  }`}
-                                >
-                                  {inst === 1 ? '1 (Got.)' : `${inst}r.`}
-                                </button>
-                              ))}
-                            </div>
-                          </div>
-
-                          <div className="space-y-1.5">
-                            <button
-                              type="button"
-                              onClick={() => buyGoods(sup, offer, 1, offerInst)}
-                              disabled={
-                                maxCanBuyNow < 1 ||
-                                (offerInst === 1 && state.company.finances.stanKonta < cost1)
-                              }
-                              className="w-full flex justify-between items-center bg-white hover:bg-stone-100 border border-stone-300 px-2.5 py-1.5 rounded transition disabled:opacity-40"
-                            >
-                              <span className="font-bold">Kup 1 szt.</span>
-                              <span className="font-mono font-semibold">{formatMoney(cost1, state)}</span>
-                            </button>
-
-                            {remainingOfferStock !== null ? (
-                              remainingOfferStock > 1 && maxCanBuyNow > 1 && (
-                                <button
-                                  type="button"
-                                  onClick={() =>
-                                    buyGoods(sup, offer, Math.min(remainingOfferStock, maxCanBuyNow), offerInst)
-                                  }
-                                  disabled={
-                                    offerInst === 1 && state.company.finances.stanKonta < costAllLimited
-                                  }
-                                  className="w-full flex justify-between items-center bg-blue-700 hover:bg-blue-800 text-white px-2.5 py-1.5 rounded font-semibold transition disabled:opacity-40"
-                                >
-                                  <span>
-                                    Kup maks. ({Math.min(remainingOfferStock, maxCanBuyNow)} szt.)
-                                  </span>
-                                  <span className="font-mono font-bold">
-                                    {formatMoney(costAllLimited, state)}
-                                  </span>
-                                </button>
-                              )
-                            ) : (
-                              <>
-                                <button
-                                  type="button"
-                                  onClick={() => buyGoods(sup, offer, 10, offerInst)}
-                                  disabled={
-                                    maxCanBuyNow < 10 ||
-                                    (offerInst === 1 && state.company.finances.stanKonta < cost10)
-                                  }
-                                  className="w-full flex justify-between items-center bg-blue-50 hover:bg-blue-100 border border-blue-200 text-blue-950 px-2.5 py-1.5 rounded transition disabled:opacity-40"
-                                >
-                                  <div>
-                                    <span className="font-bold">Kup 10 szt.</span>
-                                    <span className="text-[10px] text-blue-700 font-semibold ml-1 bg-blue-100 px-1 py-0.5 rounded">
-                                      -10%
-                                    </span>
-                                  </div>
-                                  <span className="font-mono font-bold">{formatMoney(cost10, state)}</span>
-                                </button>
-
-                                <button
-                                  type="button"
-                                  onClick={() => buyGoods(sup, offer, 50, offerInst)}
-                                  disabled={
-                                    maxCanBuyNow < 50 ||
-                                    (offerInst === 1 && state.company.finances.stanKonta < cost50)
-                                  }
-                                  className="w-full flex justify-between items-center bg-blue-700 hover:bg-blue-800 text-white px-2.5 py-1.5 rounded font-semibold transition disabled:opacity-40"
-                                >
-                                  <div>
-                                    <span>Kup 50 szt.</span>
-                                    <span className="text-[10px] text-blue-200 font-semibold ml-1 bg-blue-800/80 px-1 py-0.5 rounded">
-                                      -25%
-                                    </span>
-                                  </div>
-                                  <span className="font-mono font-bold">{formatMoney(cost50, state)}</span>
-                                </button>
-                              </>
-                            )}
-                          </div>
-                        </>
-                      )}
-                    </div>
-                  );
-                })}
+              <div className="flex items-center justify-between pt-3 border-t border-stone-100 text-xs">
+                <span className="text-stone-500">
+                  Produkty w ofercie: <strong className="font-mono text-stone-900">{products.length}</strong>
+                </span>
+                <span className="font-bold text-stone-900">Zobacz produkty →</span>
               </div>
-            </div>
+            </button>
           );
         })}
       </div>
@@ -14572,11 +15354,16 @@ export function ElectionScreen({ onClose }: { onClose: () => void }) {
 }
 === PLIK: C:\Users\Laptop\Desktop\przedsiebiorca-sim\src\ui\screens\EmployeesScreen.tsx ===
 import { useGameStore } from '../../store/gameStore';
-import type { ContractType } from '../../engine/types';
-import { WORKER_CONFIG, ACCOUNTANT_COST } from '../../engine/constants';
+import type { ContractType, ScoutType } from '../../engine/types';
+import { WORKER_CONFIG, SCOUT_CONFIG, ACCOUNTANT_COST } from '../../engine/constants';
 import { scaleByInflation } from '../../engine/economy';
 import { formatMoney } from '../../engine/currency';
-import { TRADE_THROUGHPUT_CONFIG, getTradeThroughputLimit } from '../../engine/tradeHelper';
+import {
+  TRADE_THROUGHPUT_CONFIG,
+  getTradeThroughputLimit,
+  getMaxSuppliersPerTurn,
+  getMaxProductsPerSupplier,
+} from '../../engine/tradeHelper';
 
 const CONTRACT_PERKS: Record<ContractType, string> = {
   bezUmowy: 'Najniższy koszt, ale pogarsza opinię w Skarbówce i dokładność wycen.',
@@ -14584,43 +15371,73 @@ const CONTRACT_PERKS: Record<ContractType, string> = {
   uop: 'Największa przepustowość handlowa, poprawia opinię w Skarbówce i jakość w produkcji. Wymaga odprawy przy zwolnieniu.',
 };
 
+const SCOUT_ICONS: Record<ScoutType, string> = {
+  sales: '🕵️',
+  product: '🔎',
+};
+
 export function EmployeesScreen() {
-  const { state, hireWorker, toggleAccountant } = useGameStore();
+  const { state, hireWorker, hireScout, toggleAccountant } = useGameStore();
   if (!state) return null;
 
   const workers = state.company.employees;
+  const scouts = state.company.scouts ?? { sales: 0, product: 0 };
   const pendingHires = state.pendingHires ?? [];
+  const pendingScoutHires = state.pendingScoutHires ?? [];
   const accountantCost = scaleByInflation(ACCOUNTANT_COST, state);
   const tradeLimit = getTradeThroughputLimit(state);
+  const maxSuppliers = getMaxSuppliersPerTurn(state);
+  const maxProductsPerSupplier = getMaxProductsPerSupplier(state);
 
   const getPendingCount = (contract: ContractType) =>
     pendingHires
       .filter(h => h.contract === contract)
       .reduce((sum, h) => sum + h.count, 0);
 
-  const totalPending = pendingHires.reduce((sum, h) => sum + h.count, 0);
+  const getPendingScoutCount = (scoutType: ScoutType) =>
+    pendingScoutHires
+      .filter(h => h.scoutType === scoutType)
+      .reduce((sum, h) => sum + h.count, 0);
+
+  const totalPendingWorkers = pendingHires.reduce((sum, h) => sum + h.count, 0);
+  const totalPendingScouts = pendingScoutHires.reduce((sum, h) => sum + h.count, 0);
+  const totalPending = totalPendingWorkers + totalPendingScouts;
 
   return (
     <div className="p-6">
       <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 mb-2">
         <h1 className="text-2xl font-bold">Pracownicy</h1>
-        <div className="bg-white border border-stone-200 rounded-lg px-3.5 py-2 shadow-sm text-right shrink-0">
-          <div className="text-[10px] uppercase font-semibold text-stone-500">
-            Przepustowość handlowa / kw.
+        <div className="flex flex-wrap gap-2 shrink-0">
+          <div className="bg-white border border-stone-200 rounded-lg px-3.5 py-2 shadow-sm text-right">
+            <div className="text-[10px] uppercase font-semibold text-stone-500">
+              Przepustowość handlowa / kw.
+            </div>
+            <div className="text-sm font-bold font-mono text-stone-900">
+              {tradeLimit} szt. kupna · {tradeLimit} szt. sprzedaży
+            </div>
           </div>
-          <div className="text-sm font-bold font-mono text-stone-900">
-            {tradeLimit} szt. kupna · {tradeLimit} szt. sprzedaży
+
+          <div className="bg-white border border-stone-200 rounded-lg px-3.5 py-2 shadow-sm text-right">
+            <div className="text-[10px] uppercase font-semibold text-stone-500">
+              Zasięg scoutów / kw.
+            </div>
+            <div className="text-sm font-bold font-mono text-stone-900">
+              {maxSuppliers} dostawców · {maxProductsPerSupplier} prod./dost.
+            </div>
           </div>
         </div>
       </div>
 
       <p className="text-sm text-stone-600 mb-6">
-        Pracownicy nie zarabiają pieniędzy z powietrza — zwiększają limit obrotu w handlu, obsadzają usługi i przydzielasz ich do produkcji. Nowo zakontraktowani dołączają do załogi w <b>kolejnej turze</b>.
+        Pracownicy zwiększają limit obrotu w handlu, obsadzają usługi i przydzielasz ich do produkcji. Scouci to osobna rola poszerzająca ofertę na rynku. Nowo zakontraktowani dołączają w <b>kolejnej turze</b>.
       </p>
 
       {totalPending > 0 && (
         <div className="bg-amber-50 border border-amber-300 text-amber-950 rounded-lg p-3.5 mb-5 text-xs sm:text-sm">
-          ⏳ Oczekujący na rozpoczęcie pracy w następnym kwartale: <strong>+{totalPending} os.</strong>
+          ⏳ Oczekujący na rozpoczęcie pracy w następnym kwartale:{' '}
+          {totalPendingWorkers > 0 && <strong>+{totalPendingWorkers} os. (załoga)</strong>}
+          {totalPendingWorkers > 0 && totalPendingScouts > 0 && ' · '}
+          {totalPendingScouts > 0 && <strong>+{totalPendingScouts} os. (scouci)</strong>}
         </div>
       )}
 
@@ -14653,9 +15470,79 @@ export function EmployeesScreen() {
         </div>
       </div>
 
+      {/* SCOUCI HANDLOWI (OSOBNA ROLA) */}
+      <div className="bg-white rounded-lg shadow-sm border border-stone-200 p-4 mb-6">
+        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-1 mb-3">
+          <h2 className="font-bold">🕵️ Scouci handlowi (osobna rola)</h2>
+          <span className="text-xs text-stone-500">
+            Bazowo: 3 sprzedawców · 3 produkty u każdego
+          </span>
+        </div>
+
+        {(['sales', 'product'] as ScoutType[]).map((st) => {
+          const cfg = SCOUT_CONFIG[st];
+          const count = scouts[st] ?? 0;
+          const pending = getPendingScoutCount(st);
+          const scaledWage = scaleByInflation(cfg.wage, state);
+          const atLimit = count + pending >= cfg.maxCount;
+          const bonusLabel =
+            st === 'sales'
+              ? `Aktywny limit: ${maxSuppliers} sprzedawców / turę`
+              : `Aktywny limit: ${maxProductsPerSupplier} produktów u każdego sprzedawcy`;
+
+          return (
+            <div
+              key={st}
+              className="flex items-center justify-between p-3 border-b border-stone-100 last:border-b-0 gap-3"
+            >
+              <div>
+                <div className="font-semibold flex items-center gap-2 flex-wrap">
+                  <span>
+                    {SCOUT_ICONS[st]} {cfg.label}
+                  </span>
+                  <span className="text-[11px] font-mono bg-stone-100 text-stone-700 border border-stone-200 px-2 py-0.5 rounded-full">
+                    {count} / {cfg.maxCount}
+                  </span>
+                  {pending > 0 && (
+                    <span className="text-[11px] font-bold bg-amber-100 text-amber-900 border border-amber-300 px-2 py-0.5 rounded-full">
+                      +{pending} od nast. tury
+                    </span>
+                  )}
+                </div>
+                <div className="text-xs text-stone-700 font-medium mt-0.5">
+                  Pensja: <span className="font-mono">{formatMoney(scaledWage, state)}</span> / kw. ·{' '}
+                  <b>{bonusLabel}</b>
+                </div>
+                <div className="text-[11px] text-stone-500 mt-1">{cfg.description}</div>
+              </div>
+
+              <div className="flex items-center gap-2 shrink-0">
+                <button
+                  type="button"
+                  onClick={() => hireScout(st, -1)}
+                  disabled={count === 0 && pending === 0}
+                  className="w-8 h-8 rounded border bg-white hover:bg-stone-50 disabled:opacity-30"
+                >
+                  −
+                </button>
+                <span className="w-10 text-center font-mono">{count}</span>
+                <button
+                  type="button"
+                  onClick={() => hireScout(st, 1)}
+                  disabled={atLimit}
+                  className="w-8 h-8 rounded border bg-white hover:bg-stone-50 disabled:opacity-30"
+                >
+                  +
+                </button>
+              </div>
+            </div>
+          );
+        })}
+      </div>
+
       {/* ZATRUDNIENIE ZAŁOGI */}
-      <div className="bg-white rounded-lg shadow-sm p-4 mb-6">
-        <h2 className="font-bold mb-3">Zatrudnienie</h2>
+      <div className="bg-white rounded-lg shadow-sm border border-stone-200 p-4 mb-6">
+        <h2 className="font-bold mb-3">Zatrudnienie załogi</h2>
         {(['bezUmowy', 'zlecenie', 'uop'] as ContractType[]).map(c => {
           const count = workers[c];
           const pending = getPendingCount(c);
@@ -14684,6 +15571,7 @@ export function EmployeesScreen() {
               </div>
               <div className="flex items-center gap-2 shrink-0">
                 <button
+                  type="button"
                   onClick={() => hireWorker(c, -1)}
                   disabled={count === 0 && pending === 0}
                   className="w-8 h-8 rounded border bg-white hover:bg-stone-50 disabled:opacity-30"
@@ -14692,6 +15580,7 @@ export function EmployeesScreen() {
                 </button>
                 <span className="w-10 text-center font-mono">{count}</span>
                 <button
+                  type="button"
                   onClick={() => hireWorker(c, 1)}
                   className="w-8 h-8 rounded border bg-white hover:bg-stone-50"
                 >
@@ -17166,7 +18055,7 @@ export function SavesScreen() {
   );
 }
 === PLIK: C:\Users\Laptop\Desktop\przedsiebiorca-sim\src\ui\screens\SellScreen.tsx ===
-import { useState, useMemo } from 'react';
+import { useState, useMemo, useEffect } from 'react';
 import { useGameStore } from '../../store/gameStore';
 import {
   generateTradeBuyers,
@@ -17205,7 +18094,26 @@ const SPECIAL_BADGES: Record<TradeSpecialCategory, { label: string; className: s
 
 export function SellScreen() {
   const { state, sellGoods } = useGameStore();
+  const [selectedBuyerId, setSelectedBuyerId] = useState<string | null>(null);
   const [installmentsMap, setInstallmentsMap] = useState<Record<string, InstallmentOption>>({});
+
+  useEffect(() => {
+    setSelectedBuyerId(null);
+  }, [state?.turn]);
+
+  const buyers = useMemo(() => {
+    if (!state) return [];
+    return generateTradeBuyers(state);
+  }, [
+    state?.seed,
+    state?.turn,
+    state?.quarter,
+    state?.company.reputation,
+    state?.company.activity,
+    state?.company.activities,
+    state?.macroStats?.development,
+    state?.competitors,
+  ]);
 
   if (!state) return null;
 
@@ -17217,19 +18125,6 @@ export function SellScreen() {
   const soldThisTurn = state.tradeSoldThisTurn ?? 0;
   const remainingSell = getRemainingTradeSellLimit(state);
   const season = getSeasonInfo(state.quarter);
-
-  const buyers = useMemo(() => {
-    return generateTradeBuyers(state);
-  }, [
-    state.seed,
-    state.turn,
-    state.quarter,
-    state.company.reputation,
-    state.company.activity,
-    state.company.activities,
-    state.macroStats?.development,
-    state.competitors,
-  ]);
 
   const allNonRawEntries = Object.entries(state.company.resources || {}).filter(
     ([resId, amount]) => !resId.startsWith('raw_') && (amount as number) > 0
@@ -17246,23 +18141,335 @@ export function SellScreen() {
     return true;
   });
 
+  const totalSellableUnits = stockEntries.reduce((sum, [, amt]) => sum + (amt as number), 0);
+
+  const enrichedStock = stockEntries.map(([resId, amount]) => {
+    const amt = amount as number;
+    const isProduced = resId.startsWith('prod_');
+
+    if (isProduced) {
+      const prodInfo = estimateStoredProducedItem(state, resId);
+      return {
+        resId,
+        amt,
+        quality: prodInfo.quality,
+        marketUnitPrice: prodInfo.retailBaseUnitPrice,
+        itemTitle: `🏭 ${prodInfo.label}`,
+        demandPercent: null as number | null,
+        specialCategory: null as TradeSpecialCategory | null,
+      };
+    }
+
+    const tradeInfo = estimateStoredTradeItem(state, resId);
+    return {
+      resId,
+      amt,
+      quality: tradeInfo.quality,
+      marketUnitPrice: tradeInfo.marketUnitPrice,
+      itemTitle: tradeInfo.name,
+      demandPercent: tradeInfo.demandPercent,
+      specialCategory: tradeInfo.specialCategory,
+    };
+  });
+
+  const selectedBuyer = selectedBuyerId
+    ? buyers.find(b => b.id === selectedBuyerId) ?? null
+    : null;
+
   const getInst = (key: string): InstallmentOption => installmentsMap[key] ?? 1;
   const setInst = (key: string, val: InstallmentOption) =>
     setInstallmentsMap(prev => ({ ...prev, [key]: val }));
 
+  // =========================================================================
+  // WIDOK 2: PRODUKTY DO SPRZEDAŻY WYBRANEMU ODBIORCY
+  // =========================================================================
+  if (selectedBuyer) {
+    const isCompetitor = selectedBuyer.id.startsWith('comp_');
+    const minReqQuality = selectedBuyer.req?.minQuality ?? 1;
+
+    return (
+      <div className="p-4 md:p-6">
+        <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-3 mb-5">
+          <button
+            type="button"
+            onClick={() => setSelectedBuyerId(null)}
+            className="text-xs sm:text-sm font-semibold text-stone-700 hover:text-stone-900 bg-white border border-stone-300 px-3.5 py-2 rounded-lg shadow-sm transition"
+          >
+            ← Powrót do listy odbiorców ({buyers.length})
+          </button>
+
+          <div className="flex flex-wrap items-center gap-2.5 shrink-0">
+            <div className="bg-white border border-stone-200 rounded-lg px-3.5 py-2 shadow-sm text-right">
+              <div className="text-[10px] text-stone-500 uppercase font-semibold">Towar do zbytu</div>
+              <div className="text-sm font-bold font-mono text-stone-900">
+                {totalSellableUnits} szt. ({enrichedStock.length} poz.)
+              </div>
+            </div>
+
+            <div className="bg-white border border-stone-200 rounded-lg px-3.5 py-2 shadow-sm text-right">
+              <div className="text-[10px] text-stone-500 uppercase font-semibold">Limit sprzedaży / kw.</div>
+              <div className={`text-sm font-bold font-mono ${remainingSell === 0 ? 'text-red-600' : 'text-stone-900'}`}>
+                {soldThisTurn} / {sellLimit} szt.
+              </div>
+            </div>
+          </div>
+        </div>
+
+        {/* Nagłówek wybranego odbiorcy */}
+        <div
+          className={`bg-white rounded-xl shadow-sm border p-4 mb-5 ${
+            isCompetitor ? 'border-amber-300 bg-amber-50/20' : 'border-stone-200'
+          }`}
+        >
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 mb-1.5">
+            <div className="flex flex-wrap items-center gap-2">
+              <h1 className="text-xl font-bold text-stone-900">{selectedBuyer.name}</h1>
+              {isCompetitor && (
+                <span className="text-[10px] bg-amber-100 text-amber-800 border border-amber-300 px-2 py-0.5 rounded font-bold uppercase">
+                  Konkurencja
+                </span>
+              )}
+            </div>
+
+            <div className="flex flex-wrap gap-2 text-xs">
+              {selectedBuyer.minQualityDesc && (
+                <span className="bg-stone-50 border border-stone-200 rounded px-2.5 py-1 text-stone-700">
+                  <span className="text-stone-500">Wymagania: </span>
+                  <strong className="text-stone-900">{selectedBuyer.minQualityDesc}</strong>
+                </span>
+              )}
+              {selectedBuyer.priceTierDesc && (
+                <span className="bg-stone-50 border border-stone-200 rounded px-2.5 py-1 text-stone-700">
+                  <span className="text-stone-500">Stawki: </span>
+                  <strong className="text-stone-900">{selectedBuyer.priceTierDesc}</strong>
+                </span>
+              )}
+            </div>
+          </div>
+
+          <p className="text-sm text-stone-600">{selectedBuyer.desc}</p>
+          {selectedBuyer.complaints && (
+            <div className="text-xs text-red-600 italic mt-1.5">
+              ⚠ Ten odbiorca może złożyć reklamację przy sprzedaży towaru niskiej jakości.
+            </div>
+          )}
+        </div>
+
+        {remainingSell === 0 && (
+          <div className="bg-amber-50 border border-amber-200 text-amber-950 rounded-lg p-3.5 mb-5 text-xs sm:text-sm">
+            ⚠ Wykorzystałeś całą przepustowość sprzedażową na ten kwartał ({sellLimit} szt.).
+          </div>
+        )}
+
+        {/* Lista produktów w magazynie */}
+        {enrichedStock.length === 0 ? (
+          <div className="text-sm text-stone-500 italic bg-white p-8 rounded-xl text-center border border-dashed border-stone-300">
+            Brak towarów do sprzedaży w magazynie. Kup produkty w zakładce <b>KUPUJ</b>
+            {canSelfSellProduction ? ' lub złóż wyroby w magazynie na ekranie PRODUKCJA.' : '.'}
+          </div>
+        ) : (
+          <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4">
+            {enrichedStock.map((item) => {
+              const offeredUnitPrice = calculateBuyerOfferUnitPrice(
+                item.marketUnitPrice,
+                selectedBuyer,
+                item.quality
+              );
+
+              const paymentKey = `${selectedBuyer.id}_${item.resId}`;
+              const itemInstallments = getInst(paymentKey);
+              const estUnit = calculateInstallmentPrice(offeredUnitPrice, itemInstallments);
+              const unitRange = getRevenueRange(estUnit, accuracy);
+              const isRefused = item.quality < minReqQuality;
+              const badge = item.specialCategory ? SPECIAL_BADGES[item.specialCategory] : null;
+
+              return (
+                <div
+                  key={item.resId}
+                  className={`rounded-xl border p-4 flex flex-col justify-between shadow-sm text-xs ${
+                    isRefused
+                      ? 'bg-red-50/40 border-red-200'
+                      : item.specialCategory === 'bialy_kruk'
+                        ? 'bg-purple-50/40 border-purple-300'
+                        : 'bg-white border-stone-200'
+                  }`}
+                >
+                  <div>
+                    <div className="flex flex-wrap items-center justify-between gap-1.5 mb-1.5">
+                      <span className="font-bold text-base text-stone-900">{item.itemTitle}</span>
+                      {isRefused && (
+                        <span className="text-[10px] text-red-700 font-bold uppercase bg-red-100 px-2 py-0.5 rounded shrink-0">
+                          Odrzuca jakość
+                        </span>
+                      )}
+                    </div>
+
+                    {badge && (
+                      <div className="mb-2">
+                        <span className={`text-[10px] font-bold px-1.5 py-0.5 rounded border ${badge.className}`}>
+                          {badge.label}
+                        </span>
+                      </div>
+                    )}
+
+                    <div className="grid grid-cols-3 gap-2 bg-stone-50 border border-stone-200 rounded-lg p-2.5 mb-3 text-center">
+                      <div>
+                        <div className="text-[10px] text-stone-500 uppercase">Jakość</div>
+                        <div className="font-mono font-bold text-sm text-blue-800">{item.quality}/10</div>
+                      </div>
+                      <div>
+                        <div className="text-[10px] text-stone-500 uppercase">Magazyn</div>
+                        <div className="font-mono font-bold text-sm text-stone-900">{item.amt} szt.</div>
+                      </div>
+                      <div>
+                        <div className="text-[10px] text-stone-500 uppercase">Popyt</div>
+                        <div
+                          className={`font-mono font-bold text-sm ${
+                            item.demandPercent === null
+                              ? 'text-stone-500'
+                              : item.demandPercent >= 120
+                                ? 'text-emerald-700'
+                                : item.demandPercent <= 85
+                                  ? 'text-red-700'
+                                  : 'text-stone-800'
+                          }`}
+                        >
+                          {item.demandPercent !== null ? `${item.demandPercent}%` : '—'}
+                        </div>
+                      </div>
+                    </div>
+                  </div>
+
+                  {isRefused ? (
+                    <div className="text-xs text-red-700 italic bg-red-50 border border-red-200 rounded-lg p-2.5">
+                      Ten kontrahent nie skupuje towaru tej klasy jakościowej.
+                    </div>
+                  ) : (
+                    <div>
+                      <div className="text-xs text-stone-600 mb-2.5">
+                        Orientacyjnie za 1 szt.:{' '}
+                        <span className="font-mono font-bold text-green-800">
+                          {formatMoneyRange(unitRange.min, unitRange.max, state)}
+                        </span>
+                      </div>
+
+                      <div className="mb-2.5">
+                        <div className="text-[10px] text-stone-500 uppercase font-semibold mb-1">
+                          Liczba rat:
+                        </div>
+                        <div className="grid grid-cols-5 gap-1">
+                          {INSTALLMENT_OPTIONS.map((inst) => (
+                            <button
+                              key={inst}
+                              type="button"
+                              onClick={() => setInst(paymentKey, inst)}
+                              className={`py-1 rounded text-[10px] font-semibold border transition ${
+                                itemInstallments === inst
+                                  ? 'bg-stone-900 text-white border-stone-900'
+                                  : 'bg-white text-stone-700 border-stone-300 hover:bg-stone-100'
+                              }`}
+                            >
+                              {inst === 1 ? '1x' : `${inst}r.`}
+                            </button>
+                          ))}
+                        </div>
+                      </div>
+
+                      <div className="flex gap-1.5 pt-1">
+                        <button
+                          type="button"
+                          onClick={() =>
+                            sellGoods(
+                              selectedBuyer,
+                              item.resId,
+                              1,
+                              offeredUnitPrice,
+                              itemInstallments,
+                              item.itemTitle,
+                              item.specialCategory
+                            )
+                          }
+                          disabled={item.amt < 1 || remainingSell < 1}
+                          className="flex-1 bg-green-700 hover:bg-green-800 text-white py-2 rounded-lg text-xs font-semibold disabled:opacity-40"
+                        >
+                          Sprzedaj 1x
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            sellGoods(
+                              selectedBuyer,
+                              item.resId,
+                              10,
+                              offeredUnitPrice,
+                              itemInstallments,
+                              item.itemTitle,
+                              item.specialCategory
+                            )
+                          }
+                          disabled={item.amt < 10 || remainingSell < 10}
+                          className="flex-1 bg-green-800 hover:bg-green-900 text-white py-2 rounded-lg text-xs font-semibold disabled:opacity-40"
+                        >
+                          10x
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            sellGoods(
+                              selectedBuyer,
+                              item.resId,
+                              50,
+                              offeredUnitPrice,
+                              itemInstallments,
+                              item.itemTitle,
+                              item.specialCategory
+                            )
+                          }
+                          disabled={item.amt < 50 || remainingSell < 50}
+                          className="flex-1 bg-green-900 hover:bg-black text-white py-2 rounded-lg text-xs font-semibold disabled:opacity-40"
+                        >
+                          50x
+                        </button>
+                      </div>
+                    </div>
+                  )}
+                </div>
+              );
+            })}
+          </div>
+        )}
+      </div>
+    );
+  }
+
+  // =========================================================================
+  // WIDOK 1: PRZEGLĄD KONTRAHENTÓW (ODBIORCÓW)
+  // =========================================================================
   return (
     <div className="p-4 md:p-6">
-      <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center mb-6 gap-3">
+      <div className="flex flex-col lg:flex-row justify-between items-start lg:items-center mb-6 gap-3">
         <div>
           <h1 className="text-2xl font-bold">
             💰 Sprzedawaj {canSelfSellProduction ? 'Towar i Wyroby Własne' : 'Towar'} (Odbiorcy)
           </h1>
           <p className="text-sm text-stone-600">
-            Ceny zbytu zależą od popytu w obecnym sezonie ({season.icon} <b>{season.name}</b>), jakości produktu i profilu odbiorcy.
+            Dostępni odbiorcy w tym kwartale: <strong>{buyers.length}</strong>. Kliknij kontrahenta, aby sprzedać mu produkty z magazynu.
           </p>
         </div>
 
         <div className="flex flex-wrap items-center gap-2.5 shrink-0">
+          <div className="bg-white border border-stone-200 rounded-lg px-3.5 py-2 shadow-sm text-right">
+            <div className="text-[10px] text-stone-500 uppercase font-semibold">Odbiorcy / kw.</div>
+            <div className="text-base font-bold font-mono text-stone-900">{buyers.length}</div>
+          </div>
+
+          <div className="bg-white border border-stone-200 rounded-lg px-3.5 py-2 shadow-sm text-right">
+            <div className="text-[10px] text-stone-500 uppercase font-semibold">Towar w magazynie</div>
+            <div className="text-base font-bold font-mono text-stone-900">
+              {totalSellableUnits} szt.
+            </div>
+          </div>
+
           <div className="bg-white border border-stone-200 rounded-lg px-3.5 py-2 shadow-sm text-right">
             <div className="text-[10px] text-stone-500 uppercase font-semibold">Pora roku</div>
             <div className="text-base font-bold text-stone-900">
@@ -17281,7 +18488,7 @@ export function SellScreen() {
 
       {remainingSell === 0 && (
         <div className="bg-amber-50 border border-amber-200 text-amber-950 rounded-lg p-3.5 mb-5 text-xs sm:text-sm">
-          ⚠ Wykorzystałeś całą przepustowość sprzedażową na ten kwartał ({sellLimit} szt.). Zatrudnij więcej pracowników w zakładce <b>Pracownicy</b>, aby móc sprzedawać większe partie towaru.
+          ⚠ Wykorzystałeś całą przepustowość sprzedażową na ten kwartał ({sellLimit} szt.). Zatrudnij więcej pracowników w zakładce <b>Pracownicy</b>, aby zwiększyć limit obrotu.
         </div>
       )}
 
@@ -17326,21 +18533,26 @@ export function SellScreen() {
         </div>
       )}
 
-      {/* Lista odbiorców — opisy kontrahentów wyłącznie słowne */}
-      <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
+      {/* Karty odbiorców — bez listy produktów w środku */}
+      <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
         {buyers.map((buy) => {
           const isCompetitor = buy.id.startsWith('comp_');
           const minReqQuality = buy.req?.minQuality ?? 1;
+          const acceptedCount = enrichedStock.filter(item => item.quality >= minReqQuality).length;
 
           return (
-            <div
+            <button
               key={buy.id}
-              className={`bg-white rounded-lg shadow-sm border p-4 flex flex-col justify-between ${
-                isCompetitor ? 'border-amber-300 bg-amber-50/20' : 'border-stone-200'
+              type="button"
+              onClick={() => setSelectedBuyerId(buy.id)}
+              className={`text-left bg-white rounded-xl shadow-sm border p-4 flex flex-col justify-between transition hover:shadow-md hover:-translate-y-0.5 ${
+                isCompetitor
+                  ? 'border-amber-300 bg-amber-50/20 hover:border-amber-400'
+                  : 'border-stone-200 hover:border-stone-400'
               }`}
             >
               <div>
-                <div className="flex justify-between items-start gap-2 mb-1">
+                <div className="flex justify-between items-start gap-2 mb-1.5">
                   <h3 className="font-bold text-base text-stone-900">{buy.name}</h3>
                   {isCompetitor && (
                     <span className="text-[10px] bg-amber-100 text-amber-800 border border-amber-300 px-1.5 py-0.5 rounded font-bold uppercase shrink-0">
@@ -17348,9 +18560,10 @@ export function SellScreen() {
                     </span>
                   )}
                 </div>
+
                 <p className="text-xs text-stone-600 mb-3 min-h-[32px]">{buy.desc}</p>
 
-                <div className="bg-stone-50 border border-stone-200 rounded p-2.5 mb-4 space-y-1 text-xs">
+                <div className="bg-stone-50 border border-stone-200 rounded-lg p-2.5 mb-3 space-y-1 text-xs">
                   {buy.minQualityDesc && (
                     <div className="flex justify-between gap-2">
                       <span className="text-stone-500">Wymagania:</span>
@@ -17371,205 +18584,22 @@ export function SellScreen() {
                 </div>
               </div>
 
-              <div>
-                <div className="text-[11px] font-semibold text-stone-500 uppercase tracking-wide mb-2">
-                  {canSelfSellProduction ? 'Produkty i wyroby w magazynie:' : 'Produkty w magazynie:'}
-                </div>
-
-                {stockEntries.length === 0 ? (
-                  <div className="text-xs text-stone-400 italic bg-stone-50 p-3 rounded text-center border border-dashed border-stone-200">
-                    Brak towarów do sprzedaży. Kup produkty w zakładce KUPUJ
-                    {canSelfSellProduction ? ' lub złóż wyroby w magazynie na ekranie PRODUKCJA.' : '.'}
-                  </div>
-                ) : (
-                  <div className="space-y-2.5 max-h-96 overflow-y-auto pr-1">
-                    {stockEntries.map(([resId, amount]) => {
-                      const amt = amount as number;
-                      const isProduced = resId.startsWith('prod_');
-
-                      let quality = 1;
-                      let marketUnitPrice = 100;
-                      let itemTitle = '';
-                      let demandPercent: number | null = null;
-                      let specialCategory: TradeSpecialCategory | null = null;
-
-                      if (isProduced) {
-                        const prodInfo = estimateStoredProducedItem(state, resId);
-                        quality = prodInfo.quality;
-                        marketUnitPrice = prodInfo.retailBaseUnitPrice;
-                        itemTitle = `🏭 ${prodInfo.label}`;
-                      } else {
-                        const tradeInfo = estimateStoredTradeItem(state, resId);
-                        quality = tradeInfo.quality;
-                        marketUnitPrice = tradeInfo.marketUnitPrice;
-                        itemTitle = tradeInfo.name;
-                        demandPercent = tradeInfo.demandPercent;
-                        specialCategory = tradeInfo.specialCategory;
-                      }
-
-                      const offeredUnitPrice = calculateBuyerOfferUnitPrice(
-                        marketUnitPrice,
-                        buy,
-                        quality
-                      );
-
-                      const paymentKey = `${buy.id}_${resId}`;
-                      const itemInstallments = getInst(paymentKey);
-
-                      const estUnit = calculateInstallmentPrice(offeredUnitPrice, itemInstallments);
-                      const unitRange = getRevenueRange(estUnit, accuracy);
-                      const isRefused = quality < minReqQuality;
-                      const badge = specialCategory ? SPECIAL_BADGES[specialCategory] : null;
-
-                      return (
-                        <div
-                          key={resId}
-                          className={`p-2.5 rounded border text-xs ${
-                            isRefused ? 'bg-red-50/40 border-red-200' : 'bg-stone-50 border-stone-200'
-                          }`}
-                        >
-                          <div className="flex flex-wrap items-center justify-between gap-1 mb-1">
-                            <span className="font-bold text-stone-900">{itemTitle}</span>
-                            {isRefused && (
-                              <span className="text-[10px] text-red-700 font-bold uppercase bg-red-100 px-1.5 py-0.5 rounded shrink-0">
-                                Odrzuca jakość
-                              </span>
-                            )}
-                          </div>
-
-                          {badge && (
-                            <div className="mb-1.5">
-                              <span className={`text-[10px] font-bold px-1.5 py-0.5 rounded border ${badge.className}`}>
-                                {badge.label}
-                              </span>
-                            </div>
-                          )}
-
-                          {/* Konkretne cyferki produktu */}
-                          <div className="flex flex-wrap items-center gap-x-3 gap-y-0.5 text-[11px] text-stone-600 mb-1.5">
-                            <span>
-                              Jakość: <strong className="font-mono text-blue-800">{quality}/10</strong>
-                            </span>
-                            <span>
-                              Magazyn: <strong className="font-mono text-stone-900">{amt} szt.</strong>
-                            </span>
-                            {demandPercent !== null && (
-                              <span>
-                                Popyt ({season.icon}):{' '}
-                                <strong
-                                  className={`font-mono ${
-                                    demandPercent >= 120
-                                      ? 'text-emerald-700'
-                                      : demandPercent <= 85
-                                        ? 'text-red-700'
-                                        : 'text-stone-800'
-                                  }`}
-                                >
-                                  {demandPercent}%
-                                </strong>
-                              </span>
-                            )}
-                          </div>
-
-                          {isRefused ? (
-                            <div className="text-[11px] text-red-600 italic">
-                              Ten kontrahent nie skupuje towaru tej klasy jakościowej.
-                            </div>
-                          ) : (
-                            <>
-                              <div className="text-[11px] text-stone-600 mb-2">
-                                Orientacyjnie za 1 szt.:{' '}
-                                <span className="font-mono font-bold text-green-800">
-                                  {formatMoneyRange(unitRange.min, unitRange.max, state)}
-                                </span>
-                              </div>
-
-                              {/* Wybór liczby rat */}
-                              <div className="mb-2">
-                                <div className="text-[10px] text-stone-500 mb-1">Liczba rat:</div>
-                                <div className="grid grid-cols-5 gap-1">
-                                  {INSTALLMENT_OPTIONS.map((inst) => (
-                                    <button
-                                      key={inst}
-                                      type="button"
-                                      onClick={() => setInst(paymentKey, inst)}
-                                      className={`py-1 rounded text-[10px] font-semibold border transition ${
-                                        itemInstallments === inst
-                                          ? 'bg-stone-900 text-white border-stone-900'
-                                          : 'bg-white text-stone-700 border-stone-300 hover:bg-stone-100'
-                                      }`}
-                                    >
-                                      {inst === 1 ? '1x' : `${inst}r.`}
-                                    </button>
-                                  ))}
-                                </div>
-                              </div>
-
-                              <div className="flex gap-1.5 pt-1">
-                                <button
-                                  type="button"
-                                  onClick={() =>
-                                    sellGoods(
-                                      buy,
-                                      resId,
-                                      1,
-                                      offeredUnitPrice,
-                                      itemInstallments,
-                                      itemTitle,
-                                      specialCategory
-                                    )
-                                  }
-                                  disabled={amt < 1 || remainingSell < 1}
-                                  className="flex-1 bg-green-700 hover:bg-green-800 text-white py-1 rounded text-xs font-semibold disabled:opacity-40"
-                                >
-                                  Sprzedaj 1x
-                                </button>
-                                <button
-                                  type="button"
-                                  onClick={() =>
-                                    sellGoods(
-                                      buy,
-                                      resId,
-                                      10,
-                                      offeredUnitPrice,
-                                      itemInstallments,
-                                      itemTitle,
-                                      specialCategory
-                                    )
-                                  }
-                                  disabled={amt < 10 || remainingSell < 10}
-                                  className="flex-1 bg-green-800 hover:bg-green-900 text-white py-1 rounded text-xs font-semibold disabled:opacity-40"
-                                >
-                                  10x
-                                </button>
-                                <button
-                                  type="button"
-                                  onClick={() =>
-                                    sellGoods(
-                                      buy,
-                                      resId,
-                                      50,
-                                      offeredUnitPrice,
-                                      itemInstallments,
-                                      itemTitle,
-                                      specialCategory
-                                    )
-                                  }
-                                  disabled={amt < 50 || remainingSell < 50}
-                                  className="flex-1 bg-green-900 hover:bg-black text-white py-1 rounded text-xs font-semibold disabled:opacity-40"
-                                >
-                                  50x
-                                </button>
-                              </div>
-                            </>
-                          )}
-                        </div>
-                      );
-                    })}
-                  </div>
-                )}
+              <div className="flex items-center justify-between pt-3 border-t border-stone-100 text-xs">
+                <span className="text-stone-500">
+                  {enrichedStock.length === 0 ? (
+                    'Pusty magazyn'
+                  ) : (
+                    <>
+                      Przyjmuje:{' '}
+                      <strong className={`font-mono ${acceptedCount > 0 ? 'text-emerald-700' : 'text-red-700'}`}>
+                        {acceptedCount} / {enrichedStock.length} poz.
+                      </strong>
+                    </>
+                  )}
+                </span>
+                <span className="font-bold text-stone-900">Sprzedaj →</span>
               </div>
-            </div>
+            </button>
           );
         })}
       </div>

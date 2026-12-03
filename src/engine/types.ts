@@ -8,7 +8,7 @@ export type Ideology = 'radical_right' | 'moderate_right' | 'center' | 'moderate
 export type PartySize = 'very_small' | 'small' | 'medium' | 'large' | 'very_large';
 export type LegalForm = 'cywilna' | 'zoo' | 'sa' | 'holding';
 export type ContractType = 'bezUmowy' | 'zlecenie' | 'uop';
-export type ScoutType = 'sales' | 'product';
+export type ScoutType = 'sales' | 'product' | 'buyers' | 'juniorAnalyst' | 'seniorAnalyst';
 export type MainCategoryId = 'handel' | 'produkcja' | 'uslugi';
 
 export interface PendingHire {
@@ -21,6 +21,9 @@ export interface PendingHire {
 export interface Scouts {
   sales: number;
   product: number;
+  buyers?: number;
+  juniorAnalyst?: number;
+  seniorAnalyst?: number;
 }
 
 export interface PendingScoutHire {
@@ -114,7 +117,6 @@ export interface Finances {
   stanKonta: number;
   wplywy: Wplywy;
   wydatki: Wydatki;
-  /** Historia zamkniętych kwartałów (do podglądu Kwartał / Ostatnie 4 kwartały / Całokształt) */
   history?: FinanceHistoryEntry[];
 }
 
@@ -143,16 +145,12 @@ export interface ExternalEquityStake {
 export interface Company {
   name: string;
   suffix: string;
-  /** Czy dodawać automatyczny skrót przed nazwą firmy (PP, PH, PU, PPH, PPU, PHU, PPHU) */
   usePrefix?: boolean;
   size: CompanySize;
   legalForm: LegalForm;
-  /** Główna (pierwsza) wybrana podkategoria — dla kompatybilności wstecznej */
   activity: string;
-  /** Wszystkie wybrane podkategorie działalności */
   activities?: string[];
   employees: Employees;
-  /** Scouci handlowi jako osobna rola (sprzedażowi = więcej sprzedawców, produktowi = więcej produktów) */
   scouts?: Scouts;
   finances: Finances;
   reputation: Reputation;
@@ -160,16 +158,12 @@ export interface Company {
   lastActivityChangeTurn: number;
   hasAccountant: boolean;
   inventory: string[];
-  /** Narzędzia produkcyjne kupione na stałe */
   ownedTools?: string[];
   branches: number;
   resources: Record<string, number>;
   warehouseCapacity: number;
-  /** Udziały firmy gracza posiadane przez inne firmy */
   externalEquity?: ExternalEquityStake[];
-  /** ID głównej spółki-matki (gdy udział zewnętrzny >= 25%) */
   parentCompanyId?: string | null;
-  /** Irytacja spółki-matki (0-100; przy >= 100 i pakiecie >50% odwołanie CEO) */
   parentDispleasure?: number;
 }
 
@@ -282,7 +276,6 @@ export interface EventEffects {
   divideFinances?: boolean;
   employeesDelta?: { bezUmowy?: number; zlecenie?: number; uop?: number };
   addItem?: string;
-  /** Efekty dyplomatyczne, wojenne i zależności kapitałowej (używane m.in. przez ActionableNews) */
   parentDispleasureDelta?: number;
   joinWarAsAlly?: { warId: string; allyId: string };
   refuseWarCall?: { allyId: string };
@@ -379,6 +372,10 @@ export interface NewsItem {
   resolved?: boolean;
   resolvedChoiceId?: string;
   onExpireEffects?: EventEffects;
+  /** Powiązana negocjacja handlowa (obsługiwana w Skrzynce odbiorczej) */
+  negotiationId?: string;
+  /** Powiązana licytacja handlowa (obsługiwana w Skrzynce odbiorczej) */
+  auctionId?: string;
 }
 
 export interface ChoiceResult {
@@ -428,25 +425,85 @@ export interface ChaseState {
 export type InstallmentOption = 1 | 2 | 6 | 12 | 24;
 export type TradeSpecialCategory = 'hit_sezonu' | 'deficytowy' | 'bialy_kruk';
 export type TradeQualityTier = 'slaba' | 'solidna' | 'wysoka' | 'losowa';
+export type EmployeeSwapMode = 'none' | 'take_worker' | 'give_worker';
+
+export interface TradeNegotiationTerms {
+  unitPrice: number;
+  /** Udział kwoty rozkładany na raty: 0 (całość od razu), 0.25, 0.5, 0.75 lub 1 (całość w ratach) */
+  installmentShare: number;
+  installments: InstallmentOption;
+  /** Czy 30% wartości kontraktu ma być rozliczone w barterze (towarem od kupca) */
+  barter: boolean;
+  /** Wymiana pracownika w ramach umowy */
+  employeeSwap: EmployeeSwapMode;
+  /** Przekazany procent udziałów (tylko dla firm konkurencyjnych) */
+  equityPercent: number;
+  /** ID przedmiotu z biura dorzucanego jako bonus do transakcji */
+  officeItemId: string | null;
+}
+
+export interface TradeNegotiation {
+  id: string;
+  createdTurn: number;
+  round: number;
+  buyerId: string;
+  buyerName: string;
+  buyerIsCompetitor: boolean;
+  buyerComplaints: boolean;
+  resId: string;
+  productName: string;
+  quality: number;
+  specialCategory: TradeSpecialCategory | null;
+  amount: number;
+  baselineUnitPrice: number;
+  proposed: TradeNegotiationTerms;
+  counter?: TradeNegotiationTerms;
+  status: 'pending' | 'accepted' | 'counter' | 'rejected' | 'completed' | 'cancelled';
+}
+
+export interface PendingAuction {
+  id: string;
+  createdTurn: number;
+  resId: string;
+  productName: string;
+  quality: number;
+  specialCategory: TradeSpecialCategory | null;
+  amount: number;
+  reserveUnitPrice: number;
+  participants: Array<{
+    buyerId: string;
+    buyerName: string;
+    baselineUnitPrice: number;
+    complaints: boolean;
+  }>;
+  status: 'pending' | 'won' | 'failed' | 'completed' | 'cancelled';
+  winnerBuyerId?: string;
+  winnerBuyerName?: string;
+  winningUnitPrice?: number;
+  winnerComplaints?: boolean;
+  biddingLog?: string[];
+}
+
+export interface TradeReceivable {
+  id: string;
+  buyerName: string;
+  productName: string;
+  amountPerQuarter: number;
+  quartersLeft: number;
+}
 
 export interface TradeProductDefinition {
   id: string;
   name: string;
   desc?: string;
   basePrice: number;
-  /** Stała jakość (starszy format) lub zakres qualityRange [min, max] */
   quality?: number;
   qualityRange?: [number, number];
   tier?: TradeQualityTier;
-  /** Towar „kot w worku” — jakość 1-10 losowana przy zakupie */
   isMysteryBag?: boolean;
-  /** Popyt sezonowy dla [Q1 Wiosna, Q2 Lato, Q3 Jesień, Q4 Zima] */
   seasonalDemand?: [number, number, number, number];
-  /** Lista dostawców, u których ten produkt może się pojawić */
   supplierIds?: string[];
-  /** Jeśli podano, produkt występuje ekskluzywnie u tego jednego dostawcy */
   exclusiveSupplierId?: string;
-  /** Jeśli produkt z natury należy do kategorii specjalnej */
   alwaysSpecial?: TradeSpecialCategory;
   req?: {
     minRep?: number;
@@ -476,15 +533,10 @@ export interface TradeProductOffer {
   quality: number;
   qualityRange?: [number, number];
   isMysteryBag?: boolean;
-  /** Cena zakupu 1 szt. u tego dostawcy (już po inflacji i popycie) */
   buyPrice: number;
-  /** Bieżący popyt w % (np. 135 oznacza 135%) */
   demandPercent: number;
-  /** Specjalna kategoria wylosowana lub przypisana w tym kwartale */
   specialCategory: TradeSpecialCategory | null;
-  /** Czy produkt jest ekskluzywny dla tego sprzedawcy */
   isExclusive: boolean;
-  /** Limit sztuk dostępnych u dostawcy w tym kwartale (null = brak twardego limitu u dostawcy) */
   availableStock: number | null;
 }
 
@@ -493,13 +545,9 @@ export interface TradeSupplier {
   name: string;
   desc: string;
   tier?: TradeQualityTier;
-  /** Słowne określenie jakości asortymentu tego dostawcy */
   qualityDesc?: string;
-  /** @deprecated Zachowane wyłącznie dla kompatybilności starszych pomocników */
   quality: number;
-  /** @deprecated Zachowane wyłącznie dla kompatybilności starszych pomocników */
   price: number;
-  /** Konkretne produkty dostępne u tego dostawcy w bieżącej turze */
   products?: TradeProductOffer[];
   req?: {
     minRep?: number;
@@ -514,13 +562,9 @@ export interface TradeBuyer {
   id: string;
   name: string;
   desc: string;
-  /** Wewnętrzny profil cenowy odbiorcy (np. 0.88–1.22; bez mnożników x2–x4, niewyświetlany jako liczba) */
   priceBias?: number;
-  /** Słowny opis hojności cenowej odbiorcy */
   priceTierDesc?: string;
-  /** Słowny opis wymagań jakościowych odbiorcy */
   minQualityDesc?: string;
-  /** @deprecated Zastąpione przez priceBias — zachowane opcjonalnie dla kompatybilności */
   multiplier?: number;
   complaints: boolean;
   req?: {
@@ -581,6 +625,7 @@ export interface PendingSale {
   estimatedRevenue: number;
   minRevenue?: number;
   maxRevenue?: number;
+  exactPrice?: boolean;
   quality: number;
   hasComplaints: boolean;
   installments?: InstallmentOption;
@@ -603,13 +648,9 @@ export interface Competitor {
   id: string;
   name: string;
   description: string;
-  /** Wylosowane motto z puli 3 haseł szablonu */
   motto: string;
-  /** Charakter firmy wpływający na wojny, zdrady i werdykty */
   character: CompetitorCharacter;
-  /** Branże firmy (np. ['handel'], ['produkcja', 'uslugi']) */
   categories: string[];
-  /** Status rynkowy firmy */
   status: CompetitorStatus;
   size: CompanySize;
   reputation: number;
@@ -620,20 +661,13 @@ export interface Competitor {
   baseCondition: number;
   baseOpinion: number;
   trend: CompetitorTrend;
-  /** Zgody z innymi firmami AI (ID firm) */
   allies: string[];
-  /** Kosy z innymi firmami AI (ID firm) */
   rivals: string[];
-  /** Formalny sojusz z graczem */
   isAlliedWithPlayer: boolean;
-  /** Aktywna wojna z graczem */
   atWarWithPlayer: boolean;
-  /** Czy firma jest uzależniona od gracza (lub innej firmy AI) */
   dependentOn?: 'player' | string | null;
-  /** Informacje po przejęciu */
   acquiredBy?: 'player' | string | null;
   acquiredMode?: AcquiredMode | null;
-  /** Kwartalny dochód pasywny, gdy firma jest spółką zależną gracza */
   subsidiaryIncome?: number;
 }
 
@@ -708,7 +742,6 @@ export interface ServiceDefinition {
   activities?: string[];
 }
 
-/** Alias zachowany dla kompatybilności wstecznej */
 export type ServiceOrder = ServiceDefinition;
 
 export interface ActiveServiceContract {
@@ -731,7 +764,6 @@ export interface GameState {
   phase: Phase;
   difficulty: Difficulty;
   pace: Pace;
-  /** Czy przeszła denominacja złotego (przed: wyświetlanie ×10 000 w starych zł) */
   denominated: boolean;
   ceo: CEO;
   company: Company;
@@ -754,50 +786,41 @@ export interface GameState {
   profitabilityTrend: 'up2' | 'up1' | 'neutral' | 'down1' | 'down2';
   pendingComplaints: Complaint[];
   pendingSales: PendingSale[];
-  /** Pracownicy zakontraktowani w tej turze — dołączają do załogi w kolejnej turze */
   pendingHires?: PendingHire[];
-  /** Scouci zakontraktowani w tej turze — dołączają w kolejnej turze */
   pendingScoutHires?: PendingScoutHire[];
-  /** Zaplanowany Biały Kruk zapowiedziany w portalu branżowym z 1-turowym wyprzedzeniem */
   scheduledWhiteRaven?: ScheduledWhiteRaven | null;
-  /** Lista ID usług uruchomionych na stałe przez gracza */
   activeServiceIds?: string[];
-  /** @deprecated Zastąpione przez activeServiceIds */
   activeServiceContracts?: ActiveServiceContract[];
 
-  /** Lista akcji wykonanych przez gracza w bieżącej turze (zerowana w nextTurn) */
   turnActions?: TurnActionEntry[];
-  /** Migawki stanu z bieżącej tury umożliwiające cofnięcie ruchu */
   undoStack?: GameState[];
-  /** @deprecated Zastąpione przez turnActions */
   lastTradeNotice?: string | null;
-  /** Liczba pracowników przydzielonych do produkcji w tej turze */
   productionWorkersUsedThisTurn?: number;
-  /** @deprecated Poprzedni licznik sztuk mocy przerobowych */
   productionUsedThisTurn?: number;
-  /** Liczba sztuk towaru kupionych w tej turze (oddzielny limit przepustowości handlowej) */
   tradeBoughtThisTurn?: number;
-  /** Liczba sztuk towaru sprzedanych w tej turze (oddzielny limit przepustowości handlowej) */
   tradeSoldThisTurn?: number;
-  /** Ile sztuk z danej limitowanej oferty (deficyt / biały kruk) kupiono w tej turze */
   tradeOfferPurchasedThisTurn?: Record<string, number>;
+  priceInquiriesUsedThisTurn?: number;
+  revealedBuyerPrices?: Record<string, number>;
+  fraudAttemptedThisTurn?: Record<string, 'success' | 'fail'>;
+  /** Aktywne i oczekujące negocjacje handlowe */
+  pendingNegotiations?: TradeNegotiation[];
+  /** Aktywne i rozstrzygnięte licytacje towaru */
+  pendingAuctions?: PendingAuction[];
+  /** Należności ratalne z wynegocjowanych kontraktów (wpływają co kwartał) */
+  tradeReceivables?: TradeReceivable[];
   interactionPoints: number;
   competitors: Competitor[];
   competitionCategory: string;
   playerPrev: PlayerSnapshot | null;
-  /** Aktywne wojny (gracz-AI oraz AI-AI) */
   activeWars?: ActiveWar[];
-  /** Aktywne daniny kwartalne */
   tributes?: TributeObligation[];
-  /** Oczekujący wybór warunków zwycięstwa po wygranej wojnie gracza */
   pendingWarResolution?: PendingWarResolution | null;
 
   macroStats: {
     unemployment: number;
     development: number;
-    /** Roczna stopa inflacji w % (np. 36.0) */
     inflationRate: number;
-    /** Skumulowany mnożnik cen (1989: 0.25, ~1995: 1.0) */
     priceIndex: number;
   };
   gameOver: null | { reason: string };

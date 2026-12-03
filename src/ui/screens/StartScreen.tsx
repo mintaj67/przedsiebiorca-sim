@@ -99,6 +99,7 @@ export function StartScreen() {
             </div>
           )}
           <input
+            type="text"
             value={companyName}
             onChange={e => setCompanyName(e.target.value)}
             className="flex-1 min-w-0 border p-2 rounded"

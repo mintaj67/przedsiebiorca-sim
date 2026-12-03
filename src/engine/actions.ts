@@ -43,7 +43,7 @@ import {
 } from './activityHelper';
 import { recomputeReputation } from './reputation';
 import { makeRng } from './rng';
-import { getInflationRate, getLoanQuarterlyRate, scaleByInflation } from './economy';
+import { getInflationRate, getLoanQuarterlyRate, getPriceIndex, scaleByInflation } from './economy';
 import { formatMoney, formatMoneyRange } from './currency';
 import {
   getProductionCapacity,
@@ -59,6 +59,9 @@ import {
   getRemainingTradeBuyLimit,
   getRemainingTradeSellLimit,
   getRemainingOfferStock,
+  getRemainingPriceInquiries,
+  getBuyerPriceInquiryKey,
+  rollExactBuyerUnitPrice,
   estimateStoredTradeItem,
 } from './tradeHelper';
 import {
@@ -79,6 +82,9 @@ const CONTRACT_LABELS: Record<ContractType, string> = {
 const SCOUT_LABELS: Record<ScoutType, string> = {
   sales: 'scout sprzedażowy',
   product: 'scout produktowy',
+  buyers: 'scout kupców',
+  juniorAnalyst: 'młodszy analityk finansowy',
+  seniorAnalyst: 'starszy analityk finansowy',
 };
 
 const AD_LABELS: Record<'radio' | 'tv' | 'internet', string> = {
@@ -87,7 +93,6 @@ const AD_LABELS: Record<'radio' | 'tv' | 'internet', string> = {
   internet: 'Reklama internetowa',
 };
 
-/** Zapisuje migawkę stanu przed mutacją, aby gracz mógł cofnąć ruch w bieżącej turze. */
 export function captureUndoSnapshot(state: GameState): GameState {
   const s = structuredClone(state);
   const prevStack = Array.isArray(s.undoStack) ? s.undoStack.slice(-(MAX_UNDO_STEPS - 1)) : [];
@@ -97,7 +102,6 @@ export function captureUndoSnapshot(state: GameState): GameState {
   return s;
 }
 
-/** Cofa ostatni odwracalny ruch wykonany w bieżącej turze. */
 export function undoLastAction(state: GameState): GameState {
   if (state.gameOver) return state;
   const stack = Array.isArray(state.undoStack) ? state.undoStack : [];
@@ -108,7 +112,6 @@ export function undoLastAction(state: GameState): GameState {
   return previous;
 }
 
-/** Rejestruje akcję wykonaną w bieżącej turze na rozwijanym pasku aktywności. */
 export function recordTurnAction(
   state: GameState,
   entry: Omit<TurnActionEntry, 'id'>
@@ -239,6 +242,10 @@ export function applyHireScout(state: GameState, scoutType: ScoutType, delta: nu
     .filter(h => h.scoutType === scoutType)
     .reduce((sum, h) => sum + h.count, 0);
 
+  const isAnalyst = SCOUT_CONFIG[scoutType].group === 'analyst';
+  const categoryLabel = isAnalyst ? 'Analitycy' : 'Scouci';
+  const icon = isAnalyst ? '📈' : '🕵️';
+
   if (delta > 0) {
     const maxAllowed = SCOUT_CONFIG[scoutType].maxCount;
     const freeSlots = Math.max(0, maxAllowed - (current + pendingForType));
@@ -259,8 +266,8 @@ export function applyHireScout(state: GameState, scoutType: ScoutType, delta: nu
     ];
 
     recordTurnAction(s, {
-      icon: '🕵️',
-      category: 'Scouci',
+      icon,
+      category: categoryLabel,
       text: `Zakontraktowano +${toHire} os. (${SCOUT_LABELS[scoutType]}) — rozpoczną pracę w kolejnej turze.`,
       target: 'employees',
     });
@@ -271,7 +278,6 @@ export function applyHireScout(state: GameState, scoutType: ScoutType, delta: nu
   if (delta < 0) {
     const fireWant = Math.abs(delta);
 
-    // Najpierw anulujemy zakontraktowanych jeszcze nieobecnych scoutów
     if (pendingForType > 0) {
       const s = captureUndoSnapshot(state);
       let leftToCancel = Math.min(fireWant, pendingForType);
@@ -291,8 +297,8 @@ export function applyHireScout(state: GameState, scoutType: ScoutType, delta: nu
       s.pendingScoutHires = nextPending;
 
       recordTurnAction(s, {
-        icon: '🕵️',
-        category: 'Scouci',
+        icon,
+        category: categoryLabel,
         text: `Anulowano zakontraktowanie ${cancelled} os. (${SCOUT_LABELS[scoutType]}).`,
         target: 'employees',
       });
@@ -308,8 +314,8 @@ export function applyHireScout(state: GameState, scoutType: ScoutType, delta: nu
     s.company.scouts[scoutType] = newCount;
 
     recordTurnAction(s, {
-      icon: '🕵️',
-      category: 'Scouci',
+      icon,
+      category: categoryLabel,
       text: `Zwolniono ${fired} os. (${SCOUT_LABELS[scoutType]}).`,
       target: 'employees',
     });
@@ -780,7 +786,6 @@ export function buyGoods(
     });
   }
 
-  // Dla worków „kot w worku” jakość (1–10) losuje się w momencie zakupu
   let finalQuality = Math.max(1, Math.min(10, offer.quality || 1));
   if (offer.isMysteryBag) {
     const qMin = offer.qualityRange?.[0] ?? 1;
@@ -809,6 +814,39 @@ export function buyGoods(
     category: 'Handel',
     text: `Kupiono ${amount} szt. "${offer.name}" (${supplier.name}) za ${formatMoney(finalPrice, s)}${allianceDiscount > 0 ? ` (rabat sojuszniczy -${Math.round(allianceDiscount * 100)}%)` : ''}${installments > 1 ? ` w ${installments} ratach` : ''}${mysteryNote}`,
     target: 'buy',
+  });
+
+  return s;
+}
+
+/** Zapytanie o konkretną cenę u kupca (odkrywa dokładną kwotę za 1 szt. dla tej pary w bieżącej turze). */
+export function askBuyerPrice(
+  state: GameState,
+  buyer: TradeBuyer,
+  resId: string,
+  offeredUnitPrice: number
+): GameState {
+  if (getRemainingPriceInquiries(state) <= 0) return state;
+
+  const key = getBuyerPriceInquiryKey(buyer.id, resId);
+  if (state.revealedBuyerPrices?.[key] !== undefined) return state;
+
+  const s = structuredClone(state);
+  const exactUnitPrice = rollExactBuyerUnitPrice(s, buyer.id, resId, offeredUnitPrice);
+
+  if (!s.revealedBuyerPrices) s.revealedBuyerPrices = {};
+  s.revealedBuyerPrices[key] = exactUnitPrice;
+  s.priceInquiriesUsedThisTurn = (s.priceInquiriesUsedThisTurn ?? 0) + 1;
+
+  // Zapytanie odkrywa informację — nie powinno być cofane przez Undo
+  s.undoStack = [];
+
+  recordTurnAction(s, {
+    icon: '🔍',
+    category: 'Wywiad cenowy',
+    text: `Zapytano ${buyer.name} o konkretną stawkę — podana cena: ${formatMoney(exactUnitPrice, s)} / szt.`,
+    target: 'sell',
+    canUndo: false,
   });
 
   return s;
@@ -859,10 +897,19 @@ export function sellGoods(
   }
   s.tradeSoldThisTurn = (s.tradeSoldThisTurn ?? 0) + amount;
 
-  const baseEstimated = Math.round(offeredUnitPrice * amount);
+  const inquiryKey = getBuyerPriceInquiryKey(buyer.id, resId);
+  const revealedUnit = s.revealedBuyerPrices?.[inquiryKey];
+  const hasExactPrice = typeof revealedUnit === 'number';
+  const effectiveUnit = hasExactPrice ? revealedUnit : offeredUnitPrice;
+
+  const baseEstimated = Math.round(effectiveUnit * amount);
   const estimatedRevenue = calculateInstallmentPrice(baseEstimated, installments);
   const accuracy = s.company.reputation.dokladnoscPrzewidywan ?? 50;
-  const { min, max } = getRevenueRange(estimatedRevenue, accuracy);
+  const seniorAnalysts = s.company.scouts?.seniorAnalyst ?? 0;
+
+  const range = hasExactPrice
+    ? { min: estimatedRevenue, max: estimatedRevenue }
+    : getRevenueRange(estimatedRevenue, accuracy, seniorAnalysts);
 
   s.pendingSales.push({
     id: `sale_${s.turn}_${s.pendingSales.length}`,
@@ -872,42 +919,221 @@ export function sellGoods(
     specialCategory: resolvedSpecial,
     amount,
     estimatedRevenue,
-    minRevenue: min,
-    maxRevenue: max,
+    minRevenue: range.min,
+    maxRevenue: range.max,
+    exactPrice: hasExactPrice,
     quality,
     hasComplaints: buyer.complaints,
     installments,
   });
 
+  const priceDesc = hasExactPrice
+    ? `ustalona kwota: ${formatMoney(estimatedRevenue, s)}`
+    : `orientacyjnie: ${formatMoneyRange(range.min, range.max, s)}`;
+
   recordTurnAction(s, {
     icon: '📦',
     category: 'Sprzedaż',
-    text: `Wysłano ${amount} szt. "${resolvedName}" do ${buyer.name} (orientacyjnie: ${formatMoneyRange(min, max, s)}${installments > 1 ? ` w ${installments} ratach` : ''}).`,
+    text: `Wysłano ${amount} szt. "${resolvedName}" do ${buyer.name} (${priceDesc}${installments > 1 ? ` w ${installments} ratach` : ''}).`,
     target: 'sell',
   });
 
   return s;
 }
 
-export function resolvePendingSales(state: GameState): void {
-  if (state.pendingSales.length === 0) return;
+/**
+ * OSZUSTWO przy sprzedaży: próba wysłania pustej paczki i zgarnięcia pieniędzy bez utraty towaru.
+ * Nie podlega cofaniu (Undo), możliwe maks. raz na ofertę w turze.
+ */
+export function attemptSellFraud(
+  state: GameState,
+  buyer: TradeBuyer,
+  resId: string,
+  amount: number,
+  offeredUnitPrice: number,
+  productName?: string
+): GameState {
+  if (amount <= 0) return state;
+  if (amount > getRemainingTradeSellLimit(state)) return state;
+
+  const fraudKey = `sell__${buyer.id}__${resId}`;
+  if (state.fraudAttemptedThisTurn?.[fraudKey]) return state;
+
+  const s = structuredClone(state);
+  s.undoStack = [];
+  if (!s.fraudAttemptedThisTurn) s.fraudAttemptedThisTurn = {};
+
+  const rng = makeRng(`${s.seed}:sell-fraud:${buyer.id}:${resId}`, s.turn * 97 + amount * 13);
+  let successChance = buyer.complaints ? 0.28 : 0.42;
+  if (s.ceo.inMafia) successChance += 0.10;
+  if (amount >= 50) successChance -= 0.14;
+  else if (amount >= 10) successChance -= 0.08;
+  successChance = Math.max(0.10, Math.min(0.65, successChance));
+
+  const succeeded = rng.next() < successChance;
+  s.fraudAttemptedThisTurn[fraudKey] = succeeded ? 'success' : 'fail';
+  s.tradeSoldThisTurn = (s.tradeSoldThisTurn ?? 0) + amount;
+
+  const label = productName || 'towar';
+
+  if (succeeded) {
+    const loot = Math.max(10, Math.round(offeredUnitPrice * amount));
+    s.company.finances.stanKonta += loot;
+    s.company.finances.wplywy.dofinansowaniaSzaraStrefa += loot;
+    s.company.reputation.opiniaMafia = clamp(s.company.reputation.opiniaMafia + 2);
+    s.company.reputation.opiniaSkarbowa = clamp(s.company.reputation.opiniaSkarbowa - 2);
+    s.company.reputation = recomputeReputation(s);
+
+    recordTurnAction(s, {
+      icon: '🎭',
+      category: 'Oszustwo',
+      text: `Udało się! Wysłano pustą paczkę (${amount} szt. „${label}”) do ${buyer.name} → +${formatMoney(loot, s)} bez utraty towaru.`,
+      target: 'sell',
+      canUndo: false,
+    });
+  } else {
+    s.company.reputation.opiniaBranza = clamp(s.company.reputation.opiniaBranza - 10);
+    s.company.reputation.opiniaPubliczna = clamp(s.company.reputation.opiniaPubliczna - 8);
+    s.company.reputation.opiniaSkarbowa = clamp(s.company.reputation.opiniaSkarbowa - 5);
+    s.company.reputation = recomputeReputation(s);
+
+    recordTurnAction(s, {
+      icon: '🚨',
+      category: 'Oszustwo',
+      text: `Wpadka! ${buyer.name} sprawdził przesyłkę przed zapłatą — brak pieniędzy, duży spadek reputacji.`,
+      target: 'sell',
+      canUndo: false,
+    });
+  }
+
+  return s;
+}
+
+/**
+ * OSZUSTWO przy kupowaniu: próba wyłudzenia towaru bez zapłaty (lewy weksel / ucieczka z towarem).
+ * Nie podlega cofaniu (Undo), możliwe maks. raz na ofertę w turze.
+ */
+export function attemptBuyFraud(
+  state: GameState,
+  supplier: TradeSupplier,
+  offer: TradeProductOffer,
+  amount: number
+): GameState {
+  if (amount <= 0) return state;
+  if (amount > getRemainingTradeBuyLimit(state)) return state;
+
+  const remainingOfferStock = getRemainingOfferStock(state, offer);
+  if (remainingOfferStock !== null && amount > remainingOfferStock) return state;
+
+  const currentStock = Object.values(state.company.resources).reduce((a, b) => a + b, 0);
+  const capacity = state.company.warehouseCapacity || COMPANY_SIZE_CONFIG[state.company.size].warehouseCapacity;
+  if (currentStock + amount > capacity) return state;
+
+  const fraudKey = `buy__${offer.offerKey}`;
+  if (state.fraudAttemptedThisTurn?.[fraudKey]) return state;
+
+  const s = structuredClone(state);
+  s.undoStack = [];
+  if (!s.fraudAttemptedThisTurn) s.fraudAttemptedThisTurn = {};
+
+  const rng = makeRng(`${s.seed}:buy-fraud:${offer.offerKey}`, s.turn * 103 + amount * 17);
+  let successChance =
+    supplier.tier === 'slaba' ? 0.44 : supplier.tier === 'wysoka' ? 0.22 : 0.34;
+  if (s.ceo.inMafia) successChance += 0.10;
+  if (offer.specialCategory === 'bialy_kruk') successChance -= 0.10;
+  if (amount >= 50) successChance -= 0.14;
+  else if (amount >= 10) successChance -= 0.08;
+  successChance = Math.max(0.08, Math.min(0.65, successChance));
+
+  const succeeded = rng.next() < successChance;
+  s.fraudAttemptedThisTurn[fraudKey] = succeeded ? 'success' : 'fail';
+  s.tradeBoughtThisTurn = (s.tradeBoughtThisTurn ?? 0) + amount;
+
+  if (succeeded) {
+    let finalQuality = Math.max(1, Math.min(10, offer.quality || 1));
+    if (offer.isMysteryBag) {
+      const qMin = offer.qualityRange?.[0] ?? 1;
+      const qMax = offer.qualityRange?.[1] ?? 10;
+      const bagRng = makeRng(
+        `${s.seed}:mystery-bag-fraud:${offer.offerKey}`,
+        s.turn * 107 + (s.tradeBoughtThisTurn ?? 0) * 7 + amount
+      );
+      finalQuality = bagRng.int(qMin, qMax);
+    }
+
+    const resId = `item__${offer.productId}__q${finalQuality}`;
+    s.company.resources[resId] = (s.company.resources[resId] || 0) + amount;
+
+    if (offer.availableStock !== null) {
+      if (!s.tradeOfferPurchasedThisTurn) s.tradeOfferPurchasedThisTurn = {};
+      s.tradeOfferPurchasedThisTurn[offer.offerKey] =
+        (s.tradeOfferPurchasedThisTurn[offer.offerKey] ?? 0) + amount;
+    }
+
+    s.company.reputation.opiniaMafia = clamp(s.company.reputation.opiniaMafia + 2);
+    s.company.reputation.opiniaSkarbowa = clamp(s.company.reputation.opiniaSkarbowa - 2);
+    s.company.reputation = recomputeReputation(s);
+
+    const mysteryNote = offer.isMysteryBag ? ` (jakość: ${finalQuality}/10)` : '';
+    recordTurnAction(s, {
+      icon: '🎭',
+      category: 'Oszustwo',
+      text: `Udało się! Przejęto ${amount} szt. „${offer.name}” od ${supplier.name} bez zapłaty${mysteryNote}.`,
+      target: 'buy',
+      canUndo: false,
+    });
+  } else {
+    s.company.reputation.opiniaBranza = clamp(s.company.reputation.opiniaBranza - 10);
+    s.company.reputation.opiniaPubliczna = clamp(s.company.reputation.opiniaPubliczna - 6);
+    s.company.reputation.opiniaSkarbowa = clamp(s.company.reputation.opiniaSkarbowa - 5);
+    s.company.reputation = recomputeReputation(s);
+
+    recordTurnAction(s, {
+      icon: '🚨',
+      category: 'Oszustwo',
+      text: `Wpadka! ${supplier.name} przejrzał lewy weksel — zero towaru i poważny cios w reputację.`,
+      target: 'buy',
+      canUndo: false,
+    });
+  }
+
+  return s;
+}
+
+export function resolvePendingSales(state: GameState): {
+  lines: string[];
+  totalRevenue: number;
+  turnoverRepGain: number;
+  newComplaints: number;
+} {
+  if (state.pendingSales.length === 0) {
+    return { lines: [], totalRevenue: 0, turnoverRepGain: 0, newComplaints: 0 };
+  }
 
   const rng = makeRng(state.seed, state.turn * 13 + 9);
+  const seniorAnalysts = state.company.scouts?.seniorAnalyst ?? 0;
   let totalRevenueThisTurn = 0;
   let prestigeRepGain = 0;
+  let newComplaints = 0;
   const lines: string[] = [];
+  const complaintLines: string[] = [];
 
   for (let i = 0; i < state.pendingSales.length; i++) {
     const sale = state.pendingSales[i];
     const accuracy = state.company.reputation.dokladnoscPrzewidywan ?? 50;
-    const fallbackRange = getRevenueRange(sale.estimatedRevenue, accuracy);
+    const fallbackRange = getRevenueRange(sale.estimatedRevenue, accuracy, seniorAnalysts);
     const minRev = sale.minRevenue ?? fallbackRange.min;
     const maxRev = sale.maxRevenue ?? fallbackRange.max;
 
-    const finalRevenue = Math.round(minRev + rng.next() * (maxRev - minRev));
+    const finalRevenue =
+      minRev === maxRev ? minRev : Math.round(minRev + rng.next() * (maxRev - minRev));
     const installments = sale.installments || 1;
     const itemLabel = sale.productName ? `„${sale.productName}” ` : '';
     const whiteRavenBonus = sale.specialCategory === 'bialy_kruk' ? ' (+2 rep. w branży za białego kruka!)' : '';
+    const rangeNote =
+      sale.exactPrice || minRev === maxRev
+        ? 'cena uzgodniona'
+        : `szac. ${formatMoneyRange(minRev, maxRev, state)}`;
 
     if (sale.specialCategory === 'bialy_kruk') {
       prestigeRepGain += 2;
@@ -918,7 +1144,7 @@ export function resolvePendingSales(state: GameState): void {
       state.company.finances.stanKonta += finalRevenue;
       state.company.finances.wplywy.przychodyZDzialalnosci += finalRevenue;
       lines.push(
-        `• ${sale.buyerName}: ${sale.amount} szt. ${itemLabel}(jakość ${sale.quality}/10) → ostateczny utarg: ${formatMoney(finalRevenue, state)} (szacowano ${formatMoneyRange(minRev, maxRev, state)}).${whiteRavenBonus}`
+        `• ${sale.buyerName}: ${sale.amount} szt. ${itemLabel}(jakość ${sale.quality}/10) → ${formatMoney(finalRevenue, state)} (${rangeNote}).${whiteRavenBonus}`
       );
     } else {
       const quarterlyPayment = Math.round(finalRevenue / installments);
@@ -926,44 +1152,60 @@ export function resolvePendingSales(state: GameState): void {
       state.company.finances.stanKonta += quarterlyPayment;
       state.company.finances.wplywy.przychodyZDzialalnosci += quarterlyPayment;
       lines.push(
-        `• ${sale.buyerName}: ${sale.amount} szt. ${itemLabel}(jakość ${sale.quality}/10) → rata 1/${installments}: +${formatMoney(quarterlyPayment, state)} (ostateczna wartość kontraktu: ${formatMoney(finalRevenue, state)}).${whiteRavenBonus}`
+        `• ${sale.buyerName}: ${sale.amount} szt. ${itemLabel}(jakość ${sale.quality}/10) → rata 1/${installments}: +${formatMoney(quarterlyPayment, state)} (kontrakt: ${formatMoney(finalRevenue, state)}).${whiteRavenBonus}`
       );
     }
 
     if (sale.hasComplaints && sale.quality < 5) {
       const chance = 0.6 - sale.quality * 0.1;
       if (rng.next() < chance) {
+        const itemName = sale.productName ?? sale.resId.split('_')[0];
         state.pendingComplaints.push({
           id: `comp_${state.turn}_${i}_${state.pendingComplaints.length}`,
-          itemName: sale.productName ?? sale.resId.split('_')[0],
+          itemName,
           buyerName: sale.buyerName,
           penalty: 10 - sale.quality,
         });
+        newComplaints += 1;
+        complaintLines.push(`• ${sale.buyerName} zgłasza reklamację na „${itemName}” (jakość ${sale.quality}/10).`);
       }
     }
   }
 
-  if (prestigeRepGain > 0) {
-    state.company.reputation.opiniaBranza = clamp(state.company.reputation.opiniaBranza + prestigeRepGain);
+  // Bonus do reputacji w branży proporcjonalny do realnej wartości udanych transakcji (max +4 / kw.)
+  const priceIndex = getPriceIndex(state);
+  const realRevenue = totalRevenueThisTurn / priceIndex;
+  const turnoverRepGain =
+    realRevenue >= 1500 ? Math.min(4, Math.max(1, Math.floor(realRevenue / 5000))) : 0;
+
+  const totalRepGain = prestigeRepGain + turnoverRepGain;
+  if (totalRepGain > 0) {
+    state.company.reputation.opiniaBranza = clamp(state.company.reputation.opiniaBranza + totalRepGain);
     state.company.reputation = recomputeReputation(state);
   }
 
-  if (totalRevenueThisTurn > 0 || state.pendingComplaints.length > 0) {
-    const newsItem: NewsItem = {
-      id: `sales_report_${state.turn}_${state.news.length}`,
+  if (complaintLines.length > 0) {
+    const compNews: NewsItem = {
+      id: `complaint_notice_${state.turn}_${state.news.length}`,
       turn: state.turn,
       year: state.year,
       quarter: state.quarter,
-      headline: 'Rozliczenie transakcji handlowych i zbytu',
-      body: `Kontrahenci rozliczyli zamówienia z poprzedniego kwartału.\nŁączny wpływ do kasy: ${formatMoney(totalRevenueThisTurn, state)}.\n\nSzczegóły:\n${lines.join('\n')}`,
+      headline: `Nowe reklamacje od kontrahentów (${complaintLines.length})`,
+      body: `Wpłynęły reklamacje na dostarczony towar. Rozpatrz je w zakładce Sprzedawaj:\n\n${complaintLines.join('\n')}`,
       category: 'economy',
       read: false,
     };
-    state.news.unshift(newsItem);
+    state.news.unshift(compNews);
     if (state.news.length > MAX_NEWS) state.news.pop();
   }
 
   state.pendingSales = [];
+  return {
+    lines,
+    totalRevenue: totalRevenueThisTurn,
+    turnoverRepGain,
+    newComplaints,
+  };
 }
 
 export function resolveComplaint(state: GameState, id: string, accept: boolean): GameState {
@@ -1066,7 +1308,8 @@ export function runProductionBatch(
   if (clampedSellNow > 0) {
     const estimatedRevenue = Math.round(estimate.estimatedUnitPrice * clampedSellNow);
     const accuracy = s.company.reputation.dokladnoscPrzewidywan ?? 50;
-    const { min, max } = getRevenueRange(estimatedRevenue, accuracy);
+    const seniorAnalysts = s.company.scouts?.seniorAnalyst ?? 0;
+    const { min, max } = getRevenueRange(estimatedRevenue, accuracy, seniorAnalysts);
 
     s.pendingSales.push({
       id: `prod_sale_${s.turn}_${s.pendingSales.length}`,
@@ -1112,7 +1355,8 @@ export function sellProducedStock(state: GameState, resId: string, amount: numbe
   const info = estimateStoredProducedItem(s, resId);
   const estimatedRevenue = Math.round(info.estimatedUnitPrice * safeAmount);
   const accuracy = s.company.reputation.dokladnoscPrzewidywan ?? 50;
-  const { min, max } = getRevenueRange(estimatedRevenue, accuracy);
+  const seniorAnalysts = s.company.scouts?.seniorAnalyst ?? 0;
+  const { min, max } = getRevenueRange(estimatedRevenue, accuracy, seniorAnalysts);
 
   s.company.resources[resId] -= safeAmount;
   if (s.company.resources[resId] <= 0) {
@@ -1279,9 +1523,12 @@ export function acceptServiceOrder(state: GameState, order: ServiceDefinition | 
   return toggleService(state, serviceId);
 }
 
-export function resolvePendingServices(state: GameState): void {
+export function resolvePendingServices(state: GameState): {
+  lines: string[];
+  totalPayout: number;
+} {
   const activeIds = state.activeServiceIds ?? [];
-  if (activeIds.length === 0) return;
+  if (activeIds.length === 0) return { lines: [], totalPayout: 0 };
 
   const rng = makeRng(state.seed, state.turn * 71 + 13);
   const evaluated = getAvailableServices(state);
@@ -1324,7 +1571,7 @@ export function resolvePendingServices(state: GameState): void {
       state.company.finances.wplywy.przychodyZDzialalnosci += reducedPayout;
       state.company.reputation.opiniaPubliczna = clamp(state.company.reputation.opiniaPubliczna - 3);
       lines.push(
-        `• ⚠ ${srv.title}: reklamacje klientów! Przychód wyniósł tylko ${formatMoney(reducedPayout, state)} (-3 rep.).`
+        `• ⚠ ${srv.title}: reklamacje klientów! Przychód: ${formatMoney(reducedPayout, state)} (-3 rep.).`
       );
     } else {
       totalPayout += rolledRevenue;
@@ -1332,7 +1579,7 @@ export function resolvePendingServices(state: GameState): void {
       state.company.finances.wplywy.przychodyZDzialalnosci += rolledRevenue;
       state.company.reputation.opiniaBranza = clamp(state.company.reputation.opiniaBranza + srv.repGain);
       lines.push(
-        `• ✓ ${srv.title}: +${formatMoney(rolledRevenue, state)} (szacowano ${formatMoneyRange(srv.minPayout, srv.maxPayout, state)}, +${srv.repGain} rep. branży).`
+        `• ✓ ${srv.title}: +${formatMoney(rolledRevenue, state)} (szac. ${formatMoneyRange(srv.minPayout, srv.maxPayout, state)}, +${srv.repGain} rep. branży).`
       );
     }
   }
@@ -1340,18 +1587,5 @@ export function resolvePendingServices(state: GameState): void {
   state.activeServiceIds = stillActiveIds;
   state.company.reputation = recomputeReputation(state);
 
-  if (lines.length > 0) {
-    const newsItem: NewsItem = {
-      id: `services_report_${state.turn}_${state.news.length}`,
-      turn: state.turn,
-      year: state.year,
-      quarter: state.quarter,
-      headline: 'Rozliczenie świadczonych usług',
-      body: `Podsumowanie przychodów z aktywnych usług za miniony kwartał.\nŁączny przychód: ${formatMoney(totalPayout, state)}.\n\nSzczegóły:\n${lines.join('\n')}`,
-      category: 'economy',
-      read: false,
-    };
-    state.news.unshift(newsItem);
-    if (state.news.length > MAX_NEWS) state.news.pop();
-  }
+  return { lines, totalPayout };
 }

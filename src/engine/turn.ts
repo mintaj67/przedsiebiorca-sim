@@ -1,6 +1,7 @@
 import type { GameState, EventEffects, Activity, ChoiceResult } from './types';
 import { makeRng } from './rng';
-import { tickEconomy, createEmptyWplywy, createEmptyWydatki } from './economy';
+import { tickEconomy, createEmptyWplywy, createEmptyWydatki, getTaxRate } from './economy';
+import { formatMoney } from './currency';
 import { tickPolitics } from './politics';
 import { rollEvents, matchesConditions } from './events';
 import { recomputeReputation } from './reputation';
@@ -20,6 +21,11 @@ import {
   recordTurnAction,
   captureUndoSnapshot,
 } from './actions';
+import {
+  resolvePendingNegotiations,
+  resolvePendingAuctions,
+  resolveTradeReceivables,
+} from './negotiations';
 import { scheduleNextWhiteRaven } from './tradeHelper';
 import { startTaxCombat } from './combat';
 import { startChase } from './chase';
@@ -51,6 +57,9 @@ const CONTRACT_LABELS: Record<string, string> = {
 const SCOUT_LABELS: Record<string, string> = {
   sales: 'scout sprzedażowy',
   product: 'scout produktowy',
+  buyers: 'scout kupców',
+  juniorAnalyst: 'młodszy analityk finansowy',
+  seniorAnalyst: 'starszy analityk finansowy',
 };
 
 const signed = (v: number) => `${v > 0 ? '+' : ''}${v.toLocaleString('pl-PL')}`;
@@ -119,7 +128,7 @@ export function nextTurn(state: GameState): GameState {
     s.ceo.partySwitchesByPhase[s.phase] = 0;
   }
 
-  // 1b. WCIELENIE ZAKONTRAKTOWANYCH PRACOWNIKÓW I SCOUTÓW Z POPRZEDNIEJ TURY
+  // 1b. WCIELENIE ZAKONTRAKTOWANYCH PRACOWNIKÓW, SCOUTÓW I ANALITYKÓW Z POPRZEDNIEJ TURY
   const joinedSummaryParts: string[] = [];
 
   if (Array.isArray(s.pendingHires) && s.pendingHires.length > 0) {
@@ -164,10 +173,68 @@ export function nextTurn(state: GameState): GameState {
   }
 
   // 2. EKONOMIA, ROZLICZENIA I KONKURENCJA
-  resolvePendingSales(s);
-  resolvePendingServices(s);
+  const salesSummary = resolvePendingSales(s);
+  const servicesSummary = resolvePendingServices(s);
+  const receivablesSummary = resolveTradeReceivables(s);
   s = tickEconomy(s);
   s = tickCompetitors(s, 0);
+
+  // 2a. CZYTELNE PODSUMOWANIE KWARTAŁU (BILANS + SZCZEGÓŁY)
+  const wpl = s.company.finances.wplywy;
+  const wyd = s.company.finances.wydatki;
+  const totalWplywy = (Object.values(wpl) as number[]).reduce((a, b) => a + b, 0);
+  const totalWydatki = (Object.values(wyd) as number[]).reduce((a, b) => a + b, 0);
+  const netResult = totalWplywy - totalWydatki;
+  const taxRatePct = (getTaxRate(s) * 100).toFixed(1).replace(/\.0$/, '');
+
+  const balanceLines = [
+    `BILANS (${closingYear} Q${closingQuarter}):`,
+    `• Przychód z działalności: ${formatMoney(wpl.przychodyZDzialalnosci, s)}`,
+    `• Łączne wpływy: ${formatMoney(totalWplywy, s)}`,
+    `• Łączne koszty: ${formatMoney(totalWydatki, s)}`,
+    `• Dochód (wynik netto): ${formatMoney(netResult, s, { signed: true })}`,
+    `• Podatek dochodowy (${taxRatePct}%): ${formatMoney(wyd.podatki, s)}`,
+    `• Stan konta po rozliczeniu: ${formatMoney(s.company.finances.stanKonta, s)}`,
+  ];
+
+  const costDetails: string[] = [];
+  if (wyd.czynsz > 0) costDetails.push(`• Czynsz: ${formatMoney(wyd.czynsz, s)}`);
+  if (wyd.pracownicy > 0) costDetails.push(`• Pracownicy, scouci i analitycy: ${formatMoney(wyd.pracownicy, s)}`);
+  if (wyd.zakupy > 0) costDetails.push(`• Zakupy i inwestycje: ${formatMoney(wyd.zakupy, s)}`);
+  if (wyd.splacaneKredyty > 0) costDetails.push(`• Raty kredytów: ${formatMoney(wyd.splacaneKredyty, s)}`);
+  if (wyd.inne > 0) costDetails.push(`• Księgowa i inne: ${formatMoney(wyd.inne, s)}`);
+  if (wyd.kary > 0) costDetails.push(`• Kary i reklamacje: ${formatMoney(wyd.kary, s)}`);
+  if (wyd.wydatkiNieplanowane > 0) costDetails.push(`• Wydatki nieplanowane: ${formatMoney(wyd.wydatkiNieplanowane, s)}`);
+
+  const sections: string[] = [balanceLines.join('\n')];
+  if (costDetails.length > 0) {
+    sections.push(`SZCZEGÓŁY KOSZTÓW:\n${costDetails.join('\n')}`);
+  }
+  if (salesSummary.lines.length > 0) {
+    const repNote =
+      salesSummary.turnoverRepGain > 0
+        ? `\n★ Udane transakcje poprawiły opinię w branży o +${salesSummary.turnoverRepGain} pkt.`
+        : '';
+    sections.push(`TRANSAKCJE HANDLOWE I ZBYT:\n${salesSummary.lines.join('\n')}${repNote}`);
+  }
+  if (receivablesSummary.lines.length > 0) {
+    sections.push(`WPŁYWY Z RAT KONTRAHENTÓW:\n${receivablesSummary.lines.join('\n')}`);
+  }
+  if (servicesSummary.lines.length > 0) {
+    sections.push(`USŁUGI:\n${servicesSummary.lines.join('\n')}`);
+  }
+
+  s.news.unshift({
+    id: `quarterly_summary_${s.turn}_${s.news.length}`,
+    turn: s.turn,
+    year: s.year,
+    quarter: s.quarter,
+    headline: `Podsumowanie ${closingYear} Q${closingQuarter} · Wynik: ${formatMoney(netResult, s, { signed: true })}`,
+    body: sections.join('\n\n'),
+    category: 'economy',
+    read: false,
+  });
+  if (s.news.length > MAX_NEWS) s.news.pop();
 
   // 2b. ARCHIWIZACJA ZAMKNIĘTEGO KWARTAŁU I RESET BIEŻĄCEJ TURY
   if (!Array.isArray(s.company.finances.history)) {
@@ -200,7 +267,7 @@ export function nextTurn(state: GameState): GameState {
   }
   if (s.gameOver) return s;
 
-  // 4. REJESTR RUNDY, LIMITY TURY I POWIADOMIENIA
+  // 4. REJESTR RUNDY, LIMITY TURY, ODPOWIEDZI NA NEGOCJACJE/LICYTACJE I POWIADOMIENIA
   s.currentActivities = rollActivities(s, rng);
   s.chosenActivityThisTurn = null;
   s.productionWorkersUsedThisTurn = 0;
@@ -208,12 +275,17 @@ export function nextTurn(state: GameState): GameState {
   s.tradeBoughtThisTurn = 0;
   s.tradeSoldThisTurn = 0;
   s.tradeOfferPurchasedThisTurn = {};
+  s.priceInquiriesUsedThisTurn = 0;
+  s.revealedBuyerPrices = {};
+  s.fraudAttemptedThisTurn = {};
   s.turnActions = [];
   s.undoStack = [];
   s.lastTradeNotice = null;
   s.lastChoiceResult = null;
   s.interactionPoints = INTERACTIONS_PER_TURN;
 
+  resolvePendingNegotiations(s);
+  resolvePendingAuctions(s);
   generatePassiveNews(s);
   scheduleNextWhiteRaven(s);
   checkMafiaInvitation(s);

@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import { createInitialState } from '../initialState';
-import { tickEconomy, scaleByInflation } from '../economy';
+import { tickEconomy, scaleByInflation, getTaxRate } from '../economy';
 import { WORKER_CONFIG } from '../constants';
 import type { GameState } from '../types';
 
@@ -50,19 +50,45 @@ describe('tickEconomy', () => {
     expect(result.company.finances.wydatki.pracownicy).toBe(expected);
   });
 
-  it('nie nalicza podatku gdy przychód z działalności wynosi 0', () => {
+  it('nie nalicza podatku gdy firma ma stratę (koszty >= przychód)', () => {
     const state = makeState();
+    state.company.finances.wplywy.przychodyZDzialalnosci = 2000;
+    state.company.finances.wydatki.zakupy = 2000;
+
     const result = tickEconomy(state);
+
     expect(result.company.finances.wydatki.podatki).toBe(0);
   });
 
-  it('nalicza 15% podatku od faktycznych przychodów z działalności w kwartale', () => {
+  it('nalicza podatek od dochodu (przychód minus zakupy, czynsz i legalne pensje)', () => {
     const state = makeState();
+    state.politics.premierId = null;
+    state.company.employees.uop = 1;
     state.company.finances.wplywy.przychodyZDzialalnosci = 10_000;
+    state.company.finances.wydatki.zakupy = 3_000;
+
+    const rent = scaleByInflation(2500, state);
+    const legalWages = scaleByInflation(WORKER_CONFIG.uop.wage, state);
+    const expectedIncome = 10_000 - 3_000 - rent - legalWages;
+    const expectedTax = Math.round(expectedIncome * getTaxRate(state));
 
     const result = tickEconomy(state);
 
-    expect(result.company.finances.wydatki.podatki).toBe(1500);
+    expect(result.company.finances.wydatki.podatki).toBe(expectedTax);
+  });
+
+  it('wypłaty dla pracowników bez umowy nie obniżają podatku', () => {
+    const state = makeState();
+    state.politics.premierId = null;
+    state.company.employees.bezUmowy = 2;
+    state.company.finances.wplywy.przychodyZDzialalnosci = 10_000;
+
+    const rent = scaleByInflation(2500, state);
+    const expectedTax = Math.round((10_000 - rent) * getTaxRate(state));
+
+    const result = tickEconomy(state);
+
+    expect(result.company.finances.wydatki.podatki).toBe(expectedTax);
   });
 
   it('resetuje bankruptWarningTurns gdy saldo dodatnie', () => {

@@ -33,12 +33,14 @@ const SPECIAL_BADGES: Record<TradeSpecialCategory, { label: string; className: s
 };
 
 export function BuyScreen() {
-  const { state, buyGoods, rentWarehouse } = useGameStore();
+  const { state, buyGoods, attemptBuyFraud, rentWarehouse } = useGameStore();
   const [selectedSupplierId, setSelectedSupplierId] = useState<string | null>(null);
   const [installmentsByOffer, setInstallmentsByOffer] = useState<Record<string, InstallmentOption>>({});
+  const [fraudQtyByOffer, setFraudQtyByOffer] = useState<Record<string, number>>({});
 
   useEffect(() => {
     setSelectedSupplierId(null);
+    setFraudQtyByOffer({});
   }, [state?.turn]);
 
   const suppliers = useMemo(() => {
@@ -88,6 +90,14 @@ export function BuyScreen() {
   const setInst = (offerKey: string, val: InstallmentOption) =>
     setInstallmentsByOffer(prev => ({ ...prev, [offerKey]: val }));
 
+  const getFraudQty = (offerKey: string, maxCanBuy: number): number => {
+    if (maxCanBuy <= 0) return 0;
+    const raw = fraudQtyByOffer[offerKey] ?? 1;
+    return Math.max(1, Math.min(maxCanBuy, raw));
+  };
+  const setFraudQty = (offerKey: string, val: number) =>
+    setFraudQtyByOffer(prev => ({ ...prev, [offerKey]: val }));
+
   const calcTotal = (unitPrice: number, amount: number, inst: InstallmentOption) => {
     const bulkDiscount = amount >= 50 ? 0.25 : amount >= 10 ? 0.10 : 0;
     const totalDiscount = Math.min(0.45, bulkDiscount + allianceDiscount);
@@ -104,7 +114,6 @@ export function BuyScreen() {
 
     return (
       <div className="p-4 md:p-6">
-        {/* Górny pasek powrotu i limitów */}
         <div className="flex flex-col lg:flex-row justify-between items-start lg:items-center gap-3 mb-5">
           <button
             type="button"
@@ -140,7 +149,6 @@ export function BuyScreen() {
           </div>
         </div>
 
-        {/* Nagłówek wybranego dostawcy */}
         <div
           className={`bg-white rounded-xl shadow-sm border p-4 mb-5 ${
             isCompetitor ? 'border-amber-300 bg-amber-50/20' : 'border-stone-200'
@@ -188,7 +196,6 @@ export function BuyScreen() {
           </div>
         )}
 
-        {/* Siatka produktów dostawcy */}
         <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4">
           {products.map((offer) => {
             const offerInst = getInst(offer.offerKey);
@@ -209,6 +216,13 @@ export function BuyScreen() {
               remainingOfferStock !== null && remainingOfferStock > 1
                 ? calcTotal(offer.buyPrice, Math.min(remainingOfferStock, maxCanBuyNow), offerInst)
                 : 0;
+
+            const fraudKey = `buy__${offer.offerKey}`;
+            const fraudStatus = state.fraudAttemptedThisTurn?.[fraudKey];
+            const fraudQty = getFraudQty(offer.offerKey, maxCanBuyNow);
+            const fraudPresetAmounts = Array.from(
+              new Set([1, 10, 50, maxCanBuyNow].filter(n => n >= 1 && n <= maxCanBuyNow))
+            ).sort((a, b) => a - b);
 
             const badge = offer.specialCategory ? SPECIAL_BADGES[offer.specialCategory] : null;
             const demandColor =
@@ -257,7 +271,6 @@ export function BuyScreen() {
 
                   <p className="text-xs text-stone-600 mb-3">{offer.desc}</p>
 
-                  {/* Twarde parametry produktu */}
                   <div className="grid grid-cols-3 gap-2 bg-stone-50 border border-stone-200 rounded-lg p-2.5 mb-3 text-center">
                     <div>
                       <div className="text-[10px] text-stone-500 uppercase">Jakość</div>
@@ -390,6 +403,53 @@ export function BuyScreen() {
                           </button>
                         </>
                       )}
+
+                      {/* Opcja OSZUSTWA przy zakupie */}
+                      <div className="pt-2 mt-2 border-t border-stone-200">
+                        {fraudStatus ? (
+                          <div
+                            className={`text-center py-1.5 px-2 rounded-lg border text-[11px] font-bold ${
+                              fraudStatus === 'success'
+                                ? 'bg-amber-50 border-amber-300 text-amber-900'
+                                : 'bg-red-50 border-red-300 text-red-800'
+                            }`}
+                          >
+                            {fraudStatus === 'success'
+                              ? '🎭 Oszustwo udane w tej turze'
+                              : '🚨 Wpadka przy oszustwie w tej turze'}
+                          </div>
+                        ) : (
+                          <div className="space-y-1.5">
+                            {fraudPresetAmounts.length > 1 && (
+                              <div className="flex gap-1">
+                                {fraudPresetAmounts.map((n) => (
+                                  <button
+                                    key={n}
+                                    type="button"
+                                    onClick={() => setFraudQty(offer.offerKey, n)}
+                                    className={`flex-1 py-0.5 rounded text-[10px] font-semibold border transition ${
+                                      fraudQty === n
+                                        ? 'bg-red-700 text-white border-red-700'
+                                        : 'bg-white text-stone-700 border-stone-300 hover:bg-stone-100'
+                                    }`}
+                                  >
+                                    {n === maxCanBuyNow && n > 1 && n !== 10 && n !== 50 ? `Maks. (${n})` : `${n}x`}
+                                  </button>
+                                ))}
+                              </div>
+                            )}
+                            <button
+                              type="button"
+                              onClick={() => attemptBuyFraud(selectedSupplier, offer, fraudQty)}
+                              disabled={maxCanBuyNow < 1 || fraudQty < 1}
+                              title="Spróbuj przejąć towar na lewy weksel bez płacenia. Wpadka mocno zbija reputację."
+                              className="w-full py-2 px-3 rounded-lg bg-red-600 hover:bg-red-700 text-white font-bold uppercase tracking-wide transition disabled:opacity-40"
+                            >
+                              🚨 OSZUSTWO ({Math.max(1, fraudQty)} szt. za darmo)
+                            </button>
+                          </div>
+                        )}
+                      </div>
                     </div>
                   </div>
                 )}
@@ -484,7 +544,6 @@ export function BuyScreen() {
         </div>
       )}
 
-      {/* Karty kontrahentów — bez listy produktów w środku */}
       <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
         {suppliers.map((sup) => {
           const isCompetitor = sup.id.startsWith('comp_');

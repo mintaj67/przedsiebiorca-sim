@@ -1,5 +1,6 @@
 import { useState, useEffect } from 'react';
 import { useGameStore } from '../../store/gameStore';
+import { formatMoney } from '../../engine/currency';
 import type { NewsCategory, NewsItem } from '../../engine/types';
 
 const CATEGORY_COLORS: Record<NewsCategory, string> = {
@@ -19,13 +20,17 @@ const CATEGORY_LABELS: Record<NewsCategory, string> = {
 };
 
 /**
- * Rozdziela korespondencję prywatną/firmową (Skrzynka odbiorcza w Wiadomościach)
- * od prasy i doniesień publicznych (Newsy / Periodyki w Globalnych).
+ * Rozdziela korespondencję firmową (Skrzynka odbiorcza) od prasy (Prasa / Newsy).
  */
 export function isCompanyInboxItem(item: NewsItem): boolean {
   if (item.choices && item.choices.length > 0) return true;
+  if (item.negotiationId || item.auctionId) return true;
   if (item.category === 'custom') return true;
   if (
+    item.id.startsWith('quarterly_summary_') ||
+    item.id.startsWith('complaint_notice_') ||
+    item.id.startsWith('negotiation_') ||
+    item.id.startsWith('auction_') ||
     item.id.startsWith('sales_report_') ||
     item.id.startsWith('services_report_') ||
     item.id.startsWith('hires_joined_') ||
@@ -36,8 +41,21 @@ export function isCompanyInboxItem(item: NewsItem): boolean {
   return false;
 }
 
+function itemNeedsDecision(item: NewsItem): boolean {
+  if (item.resolved) return false;
+  if (item.choices && item.choices.length > 0) return true;
+  if (item.negotiationId || item.auctionId) return true;
+  return false;
+}
+
 export function NewsScreen() {
-  const { state, markNewsRead, resolveNewsChoice } = useGameStore();
+  const {
+    state,
+    markNewsRead,
+    resolveNewsChoice,
+    respondToNegotiation,
+    respondToAuction,
+  } = useGameStore();
   const [selectedId, setSelectedId] = useState<string | null>(null);
 
   const inboxItems = state ? state.news.filter(isCompanyInboxItem) : [];
@@ -45,12 +63,25 @@ export function NewsScreen() {
     inboxItems.find(n => n.id === selectedId) ?? inboxItems[0] ?? null;
 
   useEffect(() => {
-    if (selected && !selected.read && !(selected.choices && !selected.resolved)) {
+    if (selected && !selected.read && !itemNeedsDecision(selected)) {
       markNewsRead(selected.id);
     }
   }, [selected?.id, selected?.read, selected?.resolved, markNewsRead]);
 
   if (!state) return null;
+
+  const selectedNeg = selected?.negotiationId
+    ? (state.pendingNegotiations ?? []).find(n => n.id === selected.negotiationId) ?? null
+    : null;
+
+  const selectedAuc = selected?.auctionId
+    ? (state.pendingAuctions ?? []).find(a => a.id === selected.auctionId) ?? null
+    : null;
+
+  const totalWorkers =
+    state.company.employees.bezUmowy +
+    state.company.employees.zlecenie +
+    state.company.employees.uop;
 
   return (
     <div className="p-4 md:p-6">
@@ -58,7 +89,7 @@ export function NewsScreen() {
         <div>
           <h1 className="text-2xl font-bold mb-1">✉ Skrzynka odbiorcza</h1>
           <p className="text-sm text-stone-600">
-            Korespondencja firmowa, raporty rozliczeń i sprawy wymagające decyzji. Prasę i plotki znajdziesz w zakładce <b>Globalne → Newsy</b>.
+            Podsumowania kwartału, reklamacje, odpowiedzi z negocjacji i licytacji oraz pilne sprawy firmowe.
           </p>
         </div>
         <span className="text-xs font-semibold bg-stone-200 text-stone-800 px-3 py-1 rounded-full self-start sm:self-auto">
@@ -77,7 +108,7 @@ export function NewsScreen() {
             <div className="max-h-[600px] overflow-y-auto">
               {inboxItems.map(item => {
                 const isSelected = selected?.id === item.id;
-                const hasPendingAction = !!(item.choices && !item.resolved);
+                const hasPendingAction = itemNeedsDecision(item);
                 return (
                   <button
                     key={item.id}
@@ -128,7 +159,7 @@ export function NewsScreen() {
                   {selected.body ?? 'Brak dodatkowych szczegółów.'}
                 </p>
 
-                {/* Decyzje — jeśli są i nie rozwiązane */}
+                {/* Standardowe decyzje ActionableNews */}
                 {selected.choices && !selected.resolved && (
                   <div className="mt-6 border-t border-stone-200 pt-4">
                     <div className="text-xs uppercase tracking-wide text-stone-500 mb-3">
@@ -156,7 +187,137 @@ export function NewsScreen() {
                   </div>
                 )}
 
-                {/* Po decyzji — pokaż co wybrałeś */}
+                {/* Decyzje dla odpowiedzi z NEGOCJACJI */}
+                {selectedNeg && !selected.resolved && (selectedNeg.status === 'accepted' || selectedNeg.status === 'counter') && (() => {
+                  const activeTerms =
+                    selectedNeg.status === 'counter' && selectedNeg.counter
+                      ? selectedNeg.counter
+                      : selectedNeg.proposed;
+                  const stockNow = state.company.resources[selectedNeg.resId] || 0;
+                  const hasStock = stockNow >= selectedNeg.amount;
+                  const missingWorker = activeTerms.employeeSwap === 'give_worker' && totalWorkers < 1;
+                  const missingItem =
+                    Boolean(activeTerms.officeItemId) &&
+                    !state.company.inventory.includes(activeTerms.officeItemId!);
+                  const canFinalize = hasStock && !missingWorker && !missingItem;
+                  const midPrice = selectedNeg.counter
+                    ? Math.max(1, Math.round((selectedNeg.proposed.unitPrice + selectedNeg.counter.unitPrice) / 2))
+                    : activeTerms.unitPrice;
+
+                  return (
+                    <div className="mt-6 border-t border-stone-200 pt-4 space-y-2.5">
+                      <div className="text-xs uppercase tracking-wide text-stone-500">
+                        Decyzja w sprawie negocjacji (stan w magazynie: {stockNow} / {selectedNeg.amount} szt.)
+                      </div>
+
+                      {!hasStock && (
+                        <div className="text-xs text-red-700 bg-red-50 border border-red-200 rounded p-2.5">
+                          ⚠ Brak wystarczającej ilości towaru w magazynie — prawdopodobnie sprzedałeś go już innemu kontrahentowi.
+                        </div>
+                      )}
+                      {missingWorker && (
+                        <div className="text-xs text-red-700 bg-red-50 border border-red-200 rounded p-2.5">
+                          ⚠ Brak pracownika do przekazania w ramach tej umowy.
+                        </div>
+                      )}
+                      {missingItem && (
+                        <div className="text-xs text-red-700 bg-red-50 border border-red-200 rounded p-2.5">
+                          ⚠ Nie posiadasz już zadeklarowanego przedmiotu biurowego ({activeTerms.officeItemId}).
+                        </div>
+                      )}
+
+                      <div className="flex flex-col gap-2">
+                        <button
+                          type="button"
+                          disabled={!canFinalize}
+                          onClick={() => respondToNegotiation(selectedNeg.id, 'accept')}
+                          className="text-left border-2 border-emerald-500 bg-emerald-50 hover:bg-emerald-100 rounded-lg p-3 transition disabled:opacity-40"
+                        >
+                          <div className="font-bold text-emerald-900">
+                            {selectedNeg.status === 'counter'
+                              ? `✓ Akceptuj kontrofertę (${formatMoney(activeTerms.unitPrice * selectedNeg.amount, state)})`
+                              : `✓ Podpisz umowę i sprzedaj (${formatMoney(activeTerms.unitPrice * selectedNeg.amount, state)})`}
+                          </div>
+                          <div className="text-xs text-emerald-800 mt-0.5">
+                            Towar zejdzie z magazynu od razu, a gotówka (lub pierwsza rata i dodatki) trafi do firmy.
+                          </div>
+                        </button>
+
+                        {selectedNeg.status === 'counter' && selectedNeg.round < 3 && (
+                          <button
+                            type="button"
+                            onClick={() => respondToNegotiation(selectedNeg.id, 'counter')}
+                            className="text-left border-2 border-blue-300 bg-blue-50 hover:bg-blue-100 rounded-lg p-3 transition"
+                          >
+                            <div className="font-bold text-blue-900">
+                              💬 Negocjuj dalej — zaproponuj {formatMoney(midPrice, state)}/szt.
+                            </div>
+                            <div className="text-xs text-blue-800 mt-0.5">
+                              Spotkanie w połowie drogi między Twoją ofertą a kontrofertą kupca. Odpowiedź w następnej turze.
+                            </div>
+                          </button>
+                        )}
+
+                        <button
+                          type="button"
+                          onClick={() => respondToNegotiation(selectedNeg.id, 'reject')}
+                          className="text-left border-2 border-stone-200 hover:border-red-400 hover:bg-red-50 rounded-lg p-3 transition"
+                        >
+                          <div className="font-semibold text-stone-800">✕ Odrzuć i zakończ rozmowy</div>
+                        </button>
+                      </div>
+                    </div>
+                  );
+                })()}
+
+                {/* Decyzje dla wyniku LICYTACJI */}
+                {selectedAuc && !selected.resolved && selectedAuc.status === 'won' && (() => {
+                  const stockNow = state.company.resources[selectedAuc.resId] || 0;
+                  const hasStock = stockNow >= selectedAuc.amount;
+                  const totalWin = Math.round((selectedAuc.winningUnitPrice ?? 0) * selectedAuc.amount);
+
+                  return (
+                    <div className="mt-6 border-t border-stone-200 pt-4 space-y-2.5">
+                      <div className="text-xs uppercase tracking-wide text-stone-500">
+                        Rozstrzygnięcie licytacji (stan w magazynie: {stockNow} / {selectedAuc.amount} szt.)
+                      </div>
+
+                      {!hasStock && (
+                        <div className="text-xs text-red-700 bg-red-50 border border-red-200 rounded p-2.5">
+                          ⚠ Brak wystarczającej ilości towaru w magazynie, aby sfinalizować licytację.
+                        </div>
+                      )}
+
+                      <div className="flex flex-col gap-2">
+                        <button
+                          type="button"
+                          disabled={!hasStock}
+                          onClick={() => respondToAuction(selectedAuc.id, 'accept')}
+                          className="text-left border-2 border-emerald-500 bg-emerald-50 hover:bg-emerald-100 rounded-lg p-3 transition disabled:opacity-40"
+                        >
+                          <div className="font-bold text-emerald-900">
+                            🔨 Przybij młotkiem i sprzedaj za {formatMoney(totalWin, state)}
+                          </div>
+                          <div className="text-xs text-emerald-800 mt-0.5">
+                            Zwycięzca: {selectedAuc.winnerBuyerName} · płatność od razu do kasy firmy.
+                          </div>
+                        </button>
+
+                        <button
+                          type="button"
+                          onClick={() => respondToAuction(selectedAuc.id, 'reject')}
+                          className="text-left border-2 border-stone-200 hover:border-red-400 hover:bg-red-50 rounded-lg p-3 transition"
+                        >
+                          <div className="font-semibold text-stone-800">
+                            ✕ Anuluj licytację (-2 opinia w branży)
+                          </div>
+                        </button>
+                      </div>
+                    </div>
+                  );
+                })()}
+
+                {/* Po decyzji */}
                 {selected.resolved && selected.resolvedChoiceId && (
                   <div className="mt-6 border-t border-stone-200 pt-4">
                     {selected.resolvedChoiceId === '__expired__' ? (

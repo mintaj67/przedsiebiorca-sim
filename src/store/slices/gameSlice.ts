@@ -38,7 +38,10 @@ import {
   buyAd as buyAdEngine,
   rentWarehouse as rentWarehouseEngine,
   buyGoods as buyGoodsEngine,
+  askBuyerPrice as askBuyerPriceEngine,
   sellGoods as sellGoodsEngine,
+  attemptSellFraud as attemptSellFraudEngine,
+  attemptBuyFraud as attemptBuyFraudEngine,
   resolveComplaint as resolveComplaintEngine,
   buyProductionTool as buyProductionToolEngine,
   runProductionBatch as runProductionBatchEngine,
@@ -48,6 +51,14 @@ import {
   toggleService as toggleServiceEngine,
   acceptServiceOrder as acceptServiceOrderEngine,
 } from '../../engine/actions';
+import {
+  startNegotiation as startNegotiationEngine,
+  startAuction as startAuctionEngine,
+  respondToNegotiation as respondToNegotiationEngine,
+  respondToAuction as respondToAuctionEngine,
+  type StartNegotiationParams,
+  type StartAuctionParams,
+} from '../../engine/negotiations';
 import {
   interactWithCompetitor as interactWithCompetitorEngine,
   proposeAlliance as proposeAllianceEngine,
@@ -94,6 +105,7 @@ export interface GameSlice {
     amount: number,
     installments?: InstallmentOption
   ) => void;
+  askBuyerPrice: (buyer: TradeBuyer, resId: string, offeredUnitPrice: number) => void;
   sellGoods: (
     buyer: TradeBuyer,
     resId: string,
@@ -103,6 +115,22 @@ export interface GameSlice {
     productName?: string,
     specialCategory?: TradeSpecialCategory | null
   ) => void;
+  attemptSellFraud: (
+    buyer: TradeBuyer,
+    resId: string,
+    amount: number,
+    offeredUnitPrice: number,
+    productName?: string
+  ) => void;
+  attemptBuyFraud: (
+    supplier: TradeSupplier,
+    offer: TradeProductOffer,
+    amount: number
+  ) => void;
+  startNegotiation: (params: StartNegotiationParams) => void;
+  startAuction: (params: StartAuctionParams) => void;
+  respondToNegotiation: (negotiationId: string, action: 'accept' | 'counter' | 'reject') => void;
+  respondToAuction: (auctionId: string, action: 'accept' | 'reject') => void;
   resolveComplaint: (id: string, accept: boolean) => void;
   // --- Konkurencja, sojusze, wojny i przejęcia ---
   interactCompetitor: (compId: string, type: 'positive' | 'negative') => void;
@@ -194,13 +222,27 @@ export const createGameSlice: StateCreator<any, [], [], GameSlice> = (set, get) 
     takeEmergencyLoan: () => commit(applyEmergencyLoan),
     takeLoan: (source, amount) => commit((s) => applyLoan(s, source, amount)),
 
-    // --- Handel ---
+    // --- Handel, negocjacje i licytacje ---
     buyGoods: (supplier, offer, amount, installments = 1) =>
       commit((s) => buyGoodsEngine(s, supplier, offer, amount, installments)),
+    askBuyerPrice: (buyer, resId, offeredUnitPrice) =>
+      commit((s) => askBuyerPriceEngine(s, buyer, resId, offeredUnitPrice)),
     sellGoods: (buyer, resId, amount, unitPrice, installments = 1, productName, specialCategory) =>
       commit((s) =>
         sellGoodsEngine(s, buyer, resId, amount, unitPrice, installments, productName, specialCategory)
       ),
+    attemptSellFraud: (buyer, resId, amount, offeredUnitPrice, productName) =>
+      commit((s) =>
+        attemptSellFraudEngine(s, buyer, resId, amount, offeredUnitPrice, productName)
+      ),
+    attemptBuyFraud: (supplier, offer, amount) =>
+      commit((s) => attemptBuyFraudEngine(s, supplier, offer, amount)),
+    startNegotiation: (params) => commit((s) => startNegotiationEngine(s, params)),
+    startAuction: (params) => commit((s) => startAuctionEngine(s, params)),
+    respondToNegotiation: (negotiationId, action) =>
+      commit((s) => respondToNegotiationEngine(s, negotiationId, action)),
+    respondToAuction: (auctionId, action) =>
+      commit((s) => respondToAuctionEngine(s, auctionId, action)),
     resolveComplaint: (id, accept) => commit((s) => resolveComplaintEngine(s, id, accept)),
 
     // --- Konkurencja, sojusze, wojny i przejęcia ---

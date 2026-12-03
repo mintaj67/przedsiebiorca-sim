@@ -5,20 +5,33 @@ import {
   getRevenueRange,
   getTradeThroughputLimit,
   getRemainingTradeSellLimit,
+  getMaxBuyersPerTurn,
+  getMaxPriceInquiriesPerTurn,
+  getRemainingPriceInquiries,
+  getBuyerPriceInquiryKey,
   estimateStoredTradeItem,
   calculateBuyerOfferUnitPrice,
   getSeasonInfo,
 } from '../../engine/tradeHelper';
+import { evaluateNegotiationFairness } from '../../engine/negotiations';
 import { estimateStoredProducedItem } from '../../engine/productionHelper';
 import {
   getCompanyActivities,
   canSelfSellProducedGoods,
 } from '../../engine/activityHelper';
 import { calculateInstallmentPrice } from '../../engine/actions';
-import { formatMoneyRange } from '../../engine/currency';
-import type { InstallmentOption, PendingSale, TradeSpecialCategory } from '../../engine/types';
+import { scaleByInflation } from '../../engine/economy';
+import { formatMoney, formatMoneyRange } from '../../engine/currency';
+import type {
+  InstallmentOption,
+  PendingSale,
+  TradeBuyer,
+  TradeSpecialCategory,
+  EmployeeSwapMode,
+} from '../../engine/types';
 
 const INSTALLMENT_OPTIONS: InstallmentOption[] = [1, 2, 6, 12, 24];
+const INSTALLMENT_SHARES = [0, 0.25, 0.5, 0.75, 1];
 
 const SPECIAL_BADGES: Record<TradeSpecialCategory, { label: string; className: string }> = {
   hit_sezonu: {
@@ -35,13 +48,45 @@ const SPECIAL_BADGES: Record<TradeSpecialCategory, { label: string; className: s
   },
 };
 
+interface ActiveNegotiationDraft {
+  buyer: TradeBuyer;
+  resId: string;
+  productName: string;
+  specialCategory: TradeSpecialCategory | null;
+  maxAmount: number;
+  baselineUnitPrice: number;
+  amount: number;
+  unitPrice: number;
+  installmentShare: number;
+  installments: InstallmentOption;
+  barter: boolean;
+  employeeSwap: EmployeeSwapMode;
+  equityPercent: number;
+  officeItemId: string | null;
+}
+
 export function SellScreen() {
-  const { state, sellGoods } = useGameStore();
-  const [selectedBuyerId, setSelectedBuyerId] = useState<string | null>(null);
+  const {
+    state,
+    askBuyerPrice,
+    sellGoods,
+    attemptSellFraud,
+    startNegotiation,
+    startAuction,
+    resolveComplaint,
+  } = useGameStore();
+
+  const [selectedResId, setSelectedResId] = useState<string | null>(null);
   const [installmentsMap, setInstallmentsMap] = useState<Record<string, InstallmentOption>>({});
+  const [amountMap, setAmountMap] = useState<Record<string, number>>({});
+  const [negDraft, setNegDraft] = useState<ActiveNegotiationDraft | null>(null);
+  const [auctionQty, setAuctionQty] = useState<number>(1);
+  const [auctionReserve, setAuctionReserve] = useState<number>(0);
 
   useEffect(() => {
-    setSelectedBuyerId(null);
+    setSelectedResId(null);
+    setAmountMap({});
+    setNegDraft(null);
   }, [state?.turn]);
 
   const buyers = useMemo(() => {
@@ -54,6 +99,7 @@ export function SellScreen() {
     state?.company.reputation,
     state?.company.activity,
     state?.company.activities,
+    state?.company.scouts,
     state?.macroStats?.development,
     state?.competitors,
   ]);
@@ -61,13 +107,23 @@ export function SellScreen() {
   if (!state) return null;
 
   const accuracy = state.company.reputation.dokladnoscPrzewidywan ?? 50;
+  const seniorAnalysts = state.company.scouts?.seniorAnalyst ?? 0;
   const companyActivities = getCompanyActivities(state.company);
   const canSelfSellProduction = canSelfSellProducedGoods(companyActivities);
 
   const sellLimit = getTradeThroughputLimit(state);
   const soldThisTurn = state.tradeSoldThisTurn ?? 0;
   const remainingSell = getRemainingTradeSellLimit(state);
+  const maxBuyers = getMaxBuyersPerTurn(state);
+  const maxInquiries = getMaxPriceInquiriesPerTurn(state);
+  const remainingInquiries = getRemainingPriceInquiries(state);
   const season = getSeasonInfo(state.quarter);
+  const complaintRefundCost = scaleByInflation(5000, state);
+
+  const totalWorkers =
+    state.company.employees.bezUmowy +
+    state.company.employees.zlecenie +
+    state.company.employees.uop;
 
   const allNonRawEntries = Object.entries(state.company.resources || {}).filter(
     ([resId, amount]) => !resId.startsWith('raw_') && (amount as number) > 0
@@ -115,37 +171,361 @@ export function SellScreen() {
     };
   });
 
-  const selectedBuyer = selectedBuyerId
-    ? buyers.find(b => b.id === selectedBuyerId) ?? null
+  const selectedItem = selectedResId
+    ? enrichedStock.find(item => item.resId === selectedResId) ?? null
     : null;
+
+  const activeNegotiations = (state.pendingNegotiations ?? []).filter(
+    n => n.status === 'pending' || n.status === 'accepted' || n.status === 'counter'
+  );
+  const activeAuctions = (state.pendingAuctions ?? []).filter(
+    a => a.status === 'pending' || a.status === 'won'
+  );
 
   const getInst = (key: string): InstallmentOption => installmentsMap[key] ?? 1;
   const setInst = (key: string, val: InstallmentOption) =>
     setInstallmentsMap(prev => ({ ...prev, [key]: val }));
 
+  const getSelectedAmount = (key: string, maxAvailable: number): number => {
+    if (maxAvailable <= 0) return 0;
+    const raw = amountMap[key] ?? 1;
+    return Math.max(1, Math.min(maxAvailable, raw));
+  };
+  const setSelectedAmount = (key: string, val: number) =>
+    setAmountMap(prev => ({ ...prev, [key]: val }));
+
+  const openItemDetail = (resId: string, itemAmt: number, marketUnitPrice: number) => {
+    setSelectedResId(resId);
+    setAuctionQty(Math.min(itemAmt, Math.max(1, Math.min(10, itemAmt))));
+    setAuctionReserve(Math.max(1, Math.round(marketUnitPrice * 1.05)));
+  };
+
   // =========================================================================
-  // WIDOK 2: PRODUKTY DO SPRZEDAŻY WYBRANEMU ODBIORCY
+  // MODAL NEGOCJACJI
   // =========================================================================
-  if (selectedBuyer) {
-    const isCompetitor = selectedBuyer.id.startsWith('comp_');
-    const minReqQuality = selectedBuyer.req?.minQuality ?? 1;
+  const renderNegotiationModal = () => {
+    if (!negDraft) return null;
+
+    const isCompetitor = negDraft.buyer.id.startsWith('comp_');
+    const fairness = evaluateNegotiationFairness(
+      state,
+      negDraft.baselineUnitPrice,
+      negDraft.amount,
+      {
+        unitPrice: negDraft.unitPrice,
+        installmentShare: negDraft.installmentShare,
+        installments: negDraft.installments,
+        barter: negDraft.barter,
+        employeeSwap: negDraft.employeeSwap,
+        equityPercent: negDraft.equityPercent,
+        officeItemId: negDraft.officeItemId,
+      }
+    );
+
+    const toneClass =
+      fairness.chanceTone === 'high'
+        ? 'bg-emerald-50 border-emerald-300 text-emerald-900'
+        : fairness.chanceTone === 'medium'
+          ? 'bg-blue-50 border-blue-300 text-blue-900'
+          : fairness.chanceTone === 'risky'
+            ? 'bg-amber-50 border-amber-300 text-amber-900'
+            : 'bg-red-50 border-red-300 text-red-900';
+
+    const grossTotal = Math.round(negDraft.unitPrice * negDraft.amount);
+
+    return (
+      <div className="fixed inset-0 z-50 bg-black/60 flex items-center justify-center p-4 overflow-y-auto">
+        <div className="bg-white rounded-xl shadow-xl border border-stone-300 max-w-xl w-full p-5 my-8 space-y-4 text-xs">
+          <div className="flex justify-between items-start gap-3 border-b border-stone-200 pb-3">
+            <div>
+              <h2 className="text-lg font-bold text-stone-900">
+                🤝 Negocjacje z: {negDraft.buyer.name}
+              </h2>
+              <p className="text-xs text-stone-600">
+                Towar: <strong>{negDraft.productName}</strong> · Odpowiedź przyjdzie w Skrzynce odbiorczej w następnej turze. Towar nie jest blokowany — możesz rozmawiać z wieloma kupcami naraz.
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={() => setNegDraft(null)}
+              className="px-2.5 py-1 rounded border border-stone-300 hover:bg-stone-100 font-bold"
+            >
+              ✕
+            </button>
+          </div>
+
+          {/* Ilość i cena za sztukę */}
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <div>
+              <label className="block text-[10px] uppercase font-bold text-stone-500 mb-1">
+                Liczba sztuk (maks. {negDraft.maxAmount})
+              </label>
+              <input
+                type="number"
+                min={1}
+                max={negDraft.maxAmount}
+                value={negDraft.amount}
+                onChange={e =>
+                  setNegDraft(d =>
+                    d
+                      ? { ...d, amount: Math.max(1, Math.min(d.maxAmount, Number(e.target.value) || 1)) }
+                      : null
+                  )
+                }
+                className="w-full border rounded-lg p-2 font-mono font-bold text-sm"
+              />
+            </div>
+
+            <div>
+              <label className="block text-[10px] uppercase font-bold text-stone-500 mb-1">
+                Proponowana cena / 1 szt. (bazowa: {formatMoney(negDraft.baselineUnitPrice, state)})
+              </label>
+              <input
+                type="number"
+                min={1}
+                value={negDraft.unitPrice}
+                onChange={e =>
+                  setNegDraft(d => (d ? { ...d, unitPrice: Math.max(1, Number(e.target.value) || 1) } : null))
+                }
+                className="w-full border rounded-lg p-2 font-mono font-bold text-sm"
+              />
+              <div className="flex gap-1 mt-1.5">
+                {[0.95, 1.1, 1.25, 1.4].map(mult => (
+                  <button
+                    key={mult}
+                    type="button"
+                    onClick={() =>
+                      setNegDraft(d =>
+                        d ? { ...d, unitPrice: Math.max(1, Math.round(d.baselineUnitPrice * mult)) } : null
+                      )
+                    }
+                    className="flex-1 py-0.5 rounded border border-stone-300 bg-stone-50 hover:bg-stone-100 text-[10px] font-semibold"
+                  >
+                    {mult < 1 ? '-5%' : `+${Math.round((mult - 1) * 100)}%`}
+                  </button>
+                ))}
+              </div>
+            </div>
+          </div>
+
+          {/* Raty (część lub całość) */}
+          <div className="bg-stone-50 border border-stone-200 rounded-lg p-3 space-y-2">
+            <div className="font-bold text-stone-800">Spłata w ratach (część lub całość)</div>
+            <div className="grid grid-cols-5 gap-1">
+              {INSTALLMENT_SHARES.map(share => (
+                <button
+                  key={share}
+                  type="button"
+                  onClick={() =>
+                    setNegDraft(d =>
+                      d
+                        ? {
+                            ...d,
+                            installmentShare: share,
+                            installments: share === 0 ? 1 : d.installments === 1 ? 6 : d.installments,
+                          }
+                        : null
+                    )
+                  }
+                  className={`py-1 rounded border text-[10px] font-semibold ${
+                    negDraft.installmentShare === share
+                      ? 'bg-stone-900 text-white border-stone-900'
+                      : 'bg-white text-stone-700 border-stone-300 hover:bg-stone-100'
+                  }`}
+                >
+                  {share === 0 ? 'Od razu' : `${Math.round(share * 100)}% raty`}
+                </button>
+              ))}
+            </div>
+            {negDraft.installmentShare > 0 && (
+              <div className="grid grid-cols-4 gap-1 pt-1">
+                {([2, 6, 12, 24] as InstallmentOption[]).map(inst => (
+                  <button
+                    key={inst}
+                    type="button"
+                    onClick={() => setNegDraft(d => (d ? { ...d, installments: inst } : null))}
+                    className={`py-1 rounded border text-[10px] font-semibold ${
+                      negDraft.installments === inst
+                        ? 'bg-blue-700 text-white border-blue-700'
+                        : 'bg-white text-stone-700 border-stone-300 hover:bg-stone-100'
+                    }`}
+                  >
+                    {inst} raty
+                  </button>
+                ))}
+              </div>
+            )}
+          </div>
+
+          {/* Barter, pracownicy, udziały, przedmioty */}
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+            <label className="flex items-start gap-2 bg-stone-50 border border-stone-200 rounded-lg p-2.5 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={negDraft.barter}
+                onChange={e => setNegDraft(d => (d ? { ...d, barter: e.target.checked } : null))}
+                className="mt-0.5"
+              />
+              <span>
+                <strong className="block text-stone-900">🔄 Barter (30% w towarze)</strong>
+                <span className="text-[11px] text-stone-500">
+                  Część płatności dostajesz towarem do magazynu — kupiec chętniej akceptuje wyższą cenę.
+                </span>
+              </span>
+            </label>
+
+            <div className="bg-stone-50 border border-stone-200 rounded-lg p-2.5">
+              <label className="block font-bold text-stone-900 mb-1">👥 Wymiana pracowników</label>
+              <select
+                value={negDraft.employeeSwap}
+                onChange={e =>
+                  setNegDraft(d =>
+                    d ? { ...d, employeeSwap: e.target.value as EmployeeSwapMode } : null
+                  )
+                }
+                className="w-full border rounded p-1.5 text-xs"
+              >
+                <option value="none">Bez wymiany kadry</option>
+                <option value="take_worker">Przejmij +1 pracownika (zlecenie) w rozliczeniu</option>
+                {totalWorkers > 0 && (
+                  <option value="give_worker">Przekaż 1 pracownika (podbija cenę)</option>
+                )}
+              </select>
+            </div>
+
+            <div className="bg-stone-50 border border-stone-200 rounded-lg p-2.5">
+              <label className="block font-bold text-stone-900 mb-1">📊 Procent udziałów</label>
+              {isCompetitor ? (
+                <select
+                  value={negDraft.equityPercent}
+                  onChange={e =>
+                    setNegDraft(d => (d ? { ...d, equityPercent: Number(e.target.value) || 0 } : null))
+                  }
+                  className="w-full border rounded p-1.5 text-xs"
+                >
+                  <option value={0}>Bez udziałów (0%)</option>
+                  <option value={2}>Dorzuć 2% udziałów firmy</option>
+                  <option value={5}>Dorzuć 5% udziałów firmy</option>
+                </select>
+              ) : (
+                <div className="text-[11px] text-stone-500 italic">
+                  Dostępne tylko w negocjacjach ze spółkami konkurencyjnymi.
+                </div>
+              )}
+            </div>
+
+            <div className="bg-stone-50 border border-stone-200 rounded-lg p-2.5">
+              <label className="block font-bold text-stone-900 mb-1">🪑 Przedmiot z biura</label>
+              {state.company.inventory.length > 0 ? (
+                <select
+                  value={negDraft.officeItemId ?? ''}
+                  onChange={e =>
+                    setNegDraft(d => (d ? { ...d, officeItemId: e.target.value || null } : null))
+                  }
+                  className="w-full border rounded p-1.5 text-xs"
+                >
+                  <option value="">Bez przedmiotu</option>
+                  {state.company.inventory.map(itemId => (
+                    <option key={itemId} value={itemId}>
+                      Dorzuć: {itemId}
+                    </option>
+                  ))}
+                </select>
+              ) : (
+                <div className="text-[11px] text-stone-500 italic">Brak przedmiotów w biurze.</div>
+              )}
+            </div>
+          </div>
+
+          {/* Ocena szansy i podsumowanie */}
+          <div className={`rounded-lg border p-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2 ${toneClass}`}>
+            <div>
+              <div className="font-bold">{fairness.chanceLabel}</div>
+              <div className="text-[11px]">
+                Wartość oferty: <strong className="font-mono">{formatMoney(grossTotal, state)}</strong> ({negDraft.amount} szt. × {formatMoney(negDraft.unitPrice, state)})
+              </div>
+            </div>
+            <div className="flex gap-2 shrink-0">
+              <button
+                type="button"
+                onClick={() => setNegDraft(null)}
+                className="px-3 py-2 rounded-lg border border-stone-300 bg-white text-stone-800 font-semibold hover:bg-stone-100"
+              >
+                Anuluj
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  startNegotiation({
+                    buyer: negDraft.buyer,
+                    resId: negDraft.resId,
+                    amount: negDraft.amount,
+                    baselineUnitPrice: negDraft.baselineUnitPrice,
+                    productName: negDraft.productName,
+                    specialCategory: negDraft.specialCategory,
+                    terms: {
+                      unitPrice: negDraft.unitPrice,
+                      installmentShare: negDraft.installmentShare,
+                      installments: negDraft.installments,
+                      barter: negDraft.barter,
+                      employeeSwap: negDraft.employeeSwap,
+                      equityPercent: negDraft.equityPercent,
+                      officeItemId: negDraft.officeItemId,
+                    },
+                  });
+                  setNegDraft(null);
+                }}
+                className="px-4 py-2 rounded-lg bg-stone-900 hover:bg-stone-800 text-white font-bold"
+              >
+                📨 Wyślij ofertę
+              </button>
+            </div>
+          </div>
+        </div>
+      </div>
+    );
+  };
+
+  // =========================================================================
+  // WIDOK 2: OFERTY POTENCJALNYCH KUPCÓW DLA WYBRANEGO TOWARU
+  // =========================================================================
+  if (selectedItem) {
+    const badge = selectedItem.specialCategory ? SPECIAL_BADGES[selectedItem.specialCategory] : null;
+    const maxForItem = Math.min(selectedItem.amt, remainingSell);
+    const acceptingBuyers = buyers.filter(
+      b => selectedItem.quality >= (b.req?.minQuality ?? 1)
+    );
+    const itemHasAuction = activeAuctions.some(a => a.resId === selectedItem.resId);
 
     return (
       <div className="p-4 md:p-6">
-        <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-3 mb-5">
+        {renderNegotiationModal()}
+
+        <div className="flex flex-col lg:flex-row justify-between items-start lg:items-center gap-3 mb-5">
           <button
             type="button"
-            onClick={() => setSelectedBuyerId(null)}
+            onClick={() => setSelectedResId(null)}
             className="text-xs sm:text-sm font-semibold text-stone-700 hover:text-stone-900 bg-white border border-stone-300 px-3.5 py-2 rounded-lg shadow-sm transition"
           >
-            ← Powrót do listy odbiorców ({buyers.length})
+            ← Powrót do towarów w magazynie ({enrichedStock.length})
           </button>
 
           <div className="flex flex-wrap items-center gap-2.5 shrink-0">
             <div className="bg-white border border-stone-200 rounded-lg px-3.5 py-2 shadow-sm text-right">
-              <div className="text-[10px] text-stone-500 uppercase font-semibold">Towar do zbytu</div>
+              <div className="text-[10px] text-stone-500 uppercase font-semibold">Zapytania o cenę</div>
+              <div
+                className={`text-sm font-bold font-mono ${
+                  remainingInquiries === 0 ? 'text-amber-700' : 'text-stone-900'
+                }`}
+              >
+                {remainingInquiries} / {maxInquiries}
+              </div>
+            </div>
+
+            <div className="bg-white border border-stone-200 rounded-lg px-3.5 py-2 shadow-sm text-right">
+              <div className="text-[10px] text-stone-500 uppercase font-semibold">Kupcy / kw.</div>
               <div className="text-sm font-bold font-mono text-stone-900">
-                {totalSellableUnits} szt. ({enrichedStock.length} poz.)
+                {acceptingBuyers.length} / {buyers.length} zainteresowanych
               </div>
             </div>
 
@@ -158,45 +538,132 @@ export function SellScreen() {
           </div>
         </div>
 
-        {/* Nagłówek wybranego odbiorcy */}
+        {/* Nagłówek wybranego towaru */}
         <div
           className={`bg-white rounded-xl shadow-sm border p-4 mb-5 ${
-            isCompetitor ? 'border-amber-300 bg-amber-50/20' : 'border-stone-200'
+            selectedItem.specialCategory === 'bialy_kruk'
+              ? 'border-purple-300 bg-purple-50/30'
+              : 'border-stone-200'
           }`}
         >
-          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 mb-1.5">
-            <div className="flex flex-wrap items-center gap-2">
-              <h1 className="text-xl font-bold text-stone-900">{selectedBuyer.name}</h1>
-              {isCompetitor && (
-                <span className="text-[10px] bg-amber-100 text-amber-800 border border-amber-300 px-2 py-0.5 rounded font-bold uppercase">
-                  Konkurencja
-                </span>
-              )}
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div>
+              <div className="flex flex-wrap items-center gap-2 mb-1">
+                <h1 className="text-xl font-bold text-stone-900">{selectedItem.itemTitle}</h1>
+                {badge && (
+                  <span className={`text-[10px] font-bold px-2 py-0.5 rounded border ${badge.className}`}>
+                    {badge.label}
+                  </span>
+                )}
+              </div>
+              <p className="text-xs text-stone-600">
+                Wybierz kupca poniżej — możesz zapytać o cenę, sprzedać od razu, wysłać negocjacje (nawet do kilku naraz), zaryzykować oszustwo albo wystawić towar na licytację.
+              </p>
             </div>
 
-            <div className="flex flex-wrap gap-2 text-xs">
-              {selectedBuyer.minQualityDesc && (
-                <span className="bg-stone-50 border border-stone-200 rounded px-2.5 py-1 text-stone-700">
-                  <span className="text-stone-500">Wymagania: </span>
-                  <strong className="text-stone-900">{selectedBuyer.minQualityDesc}</strong>
-                </span>
-              )}
-              {selectedBuyer.priceTierDesc && (
-                <span className="bg-stone-50 border border-stone-200 rounded px-2.5 py-1 text-stone-700">
-                  <span className="text-stone-500">Stawki: </span>
-                  <strong className="text-stone-900">{selectedBuyer.priceTierDesc}</strong>
-                </span>
+            <div className="grid grid-cols-3 gap-2 bg-stone-50 border border-stone-200 rounded-lg p-2.5 text-center shrink-0 min-w-[230px]">
+              <div>
+                <div className="text-[10px] text-stone-500 uppercase">Jakość</div>
+                <div className="font-mono font-bold text-sm text-blue-800">{selectedItem.quality}/10</div>
+              </div>
+              <div>
+                <div className="text-[10px] text-stone-500 uppercase">W magazynie</div>
+                <div className="font-mono font-bold text-sm text-stone-900">{selectedItem.amt} szt.</div>
+              </div>
+              <div>
+                <div className="text-[10px] text-stone-500 uppercase">Popyt</div>
+                <div
+                  className={`font-mono font-bold text-sm ${
+                    selectedItem.demandPercent === null
+                      ? 'text-stone-500'
+                      : selectedItem.demandPercent >= 120
+                        ? 'text-emerald-700'
+                        : selectedItem.demandPercent <= 85
+                          ? 'text-red-700'
+                          : 'text-stone-800'
+                  }`}
+                >
+                  {selectedItem.demandPercent !== null ? `${selectedItem.demandPercent}%` : '—'}
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        {/* PANEL LICYTACJI (gdy jest min. 2 chętnych kupców) */}
+        {acceptingBuyers.length >= 2 && (
+          <div className="bg-indigo-50 border border-indigo-200 rounded-xl p-4 mb-5 text-xs">
+            <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+              <div>
+                <div className="font-bold text-sm text-indigo-950">
+                  🔨 Licytacja między kupcami ({acceptingBuyers.length} zainteresowanych)
+                </div>
+                <p className="text-indigo-900 mt-0.5">
+                  Wystaw partię na licytację — kupcy będą się nawzajem przebijać, a wynik dostaniesz w Skrzynce w następnej turze.
+                </p>
+              </div>
+
+              {itemHasAuction ? (
+                <div className="px-3 py-2 rounded-lg bg-indigo-100 border border-indigo-300 text-indigo-950 font-bold shrink-0">
+                  ✓ Licytacja tego towaru jest już w toku (wynik w Skrzynce)
+                </div>
+              ) : (
+                <div className="flex flex-wrap items-end gap-2 shrink-0">
+                  <div>
+                    <label className="block text-[10px] font-bold uppercase text-indigo-900 mb-0.5">
+                      Sztuk
+                    </label>
+                    <input
+                      type="number"
+                      min={1}
+                      max={selectedItem.amt}
+                      value={auctionQty}
+                      onChange={e =>
+                        setAuctionQty(Math.max(1, Math.min(selectedItem.amt, Number(e.target.value) || 1)))
+                      }
+                      className="w-20 border rounded p-1.5 font-mono font-bold text-xs"
+                    />
+                  </div>
+                  <div>
+                    <label className="block text-[10px] font-bold uppercase text-indigo-900 mb-0.5">
+                      Cena min. / szt.
+                    </label>
+                    <input
+                      type="number"
+                      min={1}
+                      value={auctionReserve}
+                      onChange={e => setAuctionReserve(Math.max(1, Number(e.target.value) || 1))}
+                      className="w-28 border rounded p-1.5 font-mono font-bold text-xs"
+                    />
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      startAuction({
+                        resId: selectedItem.resId,
+                        amount: auctionQty,
+                        reserveUnitPrice: auctionReserve,
+                        productName: selectedItem.itemTitle,
+                        specialCategory: selectedItem.specialCategory,
+                        participants: acceptingBuyers.map(buyer => ({
+                          buyer,
+                          baselineUnitPrice: calculateBuyerOfferUnitPrice(
+                            selectedItem.marketUnitPrice,
+                            buyer,
+                            selectedItem.quality
+                          ),
+                        })),
+                      })
+                    }
+                    className="px-4 py-2 rounded-lg bg-indigo-700 hover:bg-indigo-800 text-white font-bold transition"
+                  >
+                    🔨 Wystaw na licytację
+                  </button>
+                </div>
               )}
             </div>
           </div>
-
-          <p className="text-sm text-stone-600">{selectedBuyer.desc}</p>
-          {selectedBuyer.complaints && (
-            <div className="text-xs text-red-600 italic mt-1.5">
-              ⚠ Ten odbiorca może złożyć reklamację przy sprzedaży towaru niskiej jakości.
-            </div>
-          )}
-        </div>
+        )}
 
         {remainingSell === 0 && (
           <div className="bg-amber-50 border border-amber-200 text-amber-950 rounded-lg p-3.5 mb-5 text-xs sm:text-sm">
@@ -204,212 +671,320 @@ export function SellScreen() {
           </div>
         )}
 
-        {/* Lista produktów w magazynie */}
-        {enrichedStock.length === 0 ? (
-          <div className="text-sm text-stone-500 italic bg-white p-8 rounded-xl text-center border border-dashed border-stone-300">
-            Brak towarów do sprzedaży w magazynie. Kup produkty w zakładce <b>KUPUJ</b>
-            {canSelfSellProduction ? ' lub złóż wyroby w magazynie na ekranie PRODUKCJA.' : '.'}
-          </div>
-        ) : (
-          <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4">
-            {enrichedStock.map((item) => {
-              const offeredUnitPrice = calculateBuyerOfferUnitPrice(
-                item.marketUnitPrice,
-                selectedBuyer,
-                item.quality
-              );
+        {/* Karty potencjalnych kupców i ich ofert */}
+        <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4">
+          {buyers.map((buy) => {
+            const isCompetitor = buy.id.startsWith('comp_');
+            const minReqQuality = buy.req?.minQuality ?? 1;
+            const isRefused = selectedItem.quality < minReqQuality;
 
-              const paymentKey = `${selectedBuyer.id}_${item.resId}`;
-              const itemInstallments = getInst(paymentKey);
-              const estUnit = calculateInstallmentPrice(offeredUnitPrice, itemInstallments);
-              const unitRange = getRevenueRange(estUnit, accuracy);
-              const isRefused = item.quality < minReqQuality;
-              const badge = item.specialCategory ? SPECIAL_BADGES[item.specialCategory] : null;
+            const offeredUnitPrice = calculateBuyerOfferUnitPrice(
+              selectedItem.marketUnitPrice,
+              buy,
+              selectedItem.quality
+            );
 
-              return (
-                <div
-                  key={item.resId}
-                  className={`rounded-xl border p-4 flex flex-col justify-between shadow-sm text-xs ${
-                    isRefused
-                      ? 'bg-red-50/40 border-red-200'
-                      : item.specialCategory === 'bialy_kruk'
-                        ? 'bg-purple-50/40 border-purple-300'
-                        : 'bg-white border-stone-200'
-                  }`}
-                >
-                  <div>
-                    <div className="flex flex-wrap items-center justify-between gap-1.5 mb-1.5">
-                      <span className="font-bold text-base text-stone-900">{item.itemTitle}</span>
+            const inquiryKey = getBuyerPriceInquiryKey(buy.id, selectedItem.resId);
+            const revealedUnitPrice = state.revealedBuyerPrices?.[inquiryKey];
+            const isPriceRevealed = typeof revealedUnitPrice === 'number';
+            const effectiveUnitPrice = isPriceRevealed ? revealedUnitPrice : offeredUnitPrice;
+
+            const offerKey = `${buy.id}_${selectedItem.resId}`;
+            const itemInstallments = getInst(offerKey);
+            const qty = getSelectedAmount(offerKey, Math.max(1, maxForItem));
+
+            const unitWithInst = calculateInstallmentPrice(effectiveUnitPrice, itemInstallments);
+            const unitRange = isPriceRevealed
+              ? { min: unitWithInst, max: unitWithInst, spreadPercent: 0 }
+              : getRevenueRange(unitWithInst, accuracy, seniorAnalysts);
+
+            const totalBase = Math.round(effectiveUnitPrice * Math.max(1, qty));
+            const totalWithInst = calculateInstallmentPrice(totalBase, itemInstallments);
+            const totalRange = isPriceRevealed
+              ? { min: totalWithInst, max: totalWithInst, spreadPercent: 0 }
+              : getRevenueRange(totalWithInst, accuracy, seniorAnalysts);
+
+            const fraudKey = `sell__${buy.id}__${selectedItem.resId}`;
+            const fraudStatus = state.fraudAttemptedThisTurn?.[fraudKey];
+            const alreadyNegotiating = activeNegotiations.some(
+              n => n.buyerId === buy.id && n.resId === selectedItem.resId
+            );
+
+            const presetAmounts = Array.from(
+              new Set([1, 10, 50, maxForItem].filter(n => n >= 1 && n <= maxForItem))
+            ).sort((a, b) => a - b);
+
+            return (
+              <div
+                key={buy.id}
+                className={`rounded-xl border p-4 flex flex-col justify-between shadow-sm text-xs ${
+                  isRefused
+                    ? 'bg-red-50/40 border-red-200 opacity-75'
+                    : isCompetitor
+                      ? 'bg-amber-50/20 border-amber-300'
+                      : 'bg-white border-stone-200'
+                }`}
+              >
+                <div>
+                  <div className="flex justify-between items-start gap-2 mb-1.5">
+                    <h3 className="font-bold text-base text-stone-900">{buy.name}</h3>
+                    <div className="flex flex-wrap gap-1 justify-end shrink-0">
+                      {isCompetitor && (
+                        <span className="text-[10px] bg-amber-100 text-amber-800 border border-amber-300 px-1.5 py-0.5 rounded font-bold uppercase">
+                          Konkurencja
+                        </span>
+                      )}
                       {isRefused && (
-                        <span className="text-[10px] text-red-700 font-bold uppercase bg-red-100 px-2 py-0.5 rounded shrink-0">
+                        <span className="text-[10px] text-red-700 font-bold uppercase bg-red-100 px-1.5 py-0.5 rounded">
                           Odrzuca jakość
                         </span>
                       )}
                     </div>
-
-                    {badge && (
-                      <div className="mb-2">
-                        <span className={`text-[10px] font-bold px-1.5 py-0.5 rounded border ${badge.className}`}>
-                          {badge.label}
-                        </span>
-                      </div>
-                    )}
-
-                    <div className="grid grid-cols-3 gap-2 bg-stone-50 border border-stone-200 rounded-lg p-2.5 mb-3 text-center">
-                      <div>
-                        <div className="text-[10px] text-stone-500 uppercase">Jakość</div>
-                        <div className="font-mono font-bold text-sm text-blue-800">{item.quality}/10</div>
-                      </div>
-                      <div>
-                        <div className="text-[10px] text-stone-500 uppercase">Magazyn</div>
-                        <div className="font-mono font-bold text-sm text-stone-900">{item.amt} szt.</div>
-                      </div>
-                      <div>
-                        <div className="text-[10px] text-stone-500 uppercase">Popyt</div>
-                        <div
-                          className={`font-mono font-bold text-sm ${
-                            item.demandPercent === null
-                              ? 'text-stone-500'
-                              : item.demandPercent >= 120
-                                ? 'text-emerald-700'
-                                : item.demandPercent <= 85
-                                  ? 'text-red-700'
-                                  : 'text-stone-800'
-                          }`}
-                        >
-                          {item.demandPercent !== null ? `${item.demandPercent}%` : '—'}
-                        </div>
-                      </div>
-                    </div>
                   </div>
 
-                  {isRefused ? (
-                    <div className="text-xs text-red-700 italic bg-red-50 border border-red-200 rounded-lg p-2.5">
-                      Ten kontrahent nie skupuje towaru tej klasy jakościowej.
-                    </div>
-                  ) : (
-                    <div>
-                      <div className="text-xs text-stone-600 mb-2.5">
-                        Orientacyjnie za 1 szt.:{' '}
-                        <span className="font-mono font-bold text-green-800">
-                          {formatMoneyRange(unitRange.min, unitRange.max, state)}
-                        </span>
-                      </div>
+                  <p className="text-xs text-stone-600 mb-3 min-h-[32px]">{buy.desc}</p>
 
-                      <div className="mb-2.5">
-                        <div className="text-[10px] text-stone-500 uppercase font-semibold mb-1">
-                          Liczba rat:
-                        </div>
-                        <div className="grid grid-cols-5 gap-1">
-                          {INSTALLMENT_OPTIONS.map((inst) => (
-                            <button
-                              key={inst}
-                              type="button"
-                              onClick={() => setInst(paymentKey, inst)}
-                              className={`py-1 rounded text-[10px] font-semibold border transition ${
-                                itemInstallments === inst
-                                  ? 'bg-stone-900 text-white border-stone-900'
-                                  : 'bg-white text-stone-700 border-stone-300 hover:bg-stone-100'
-                              }`}
-                            >
-                              {inst === 1 ? '1x' : `${inst}r.`}
-                            </button>
-                          ))}
-                        </div>
+                  <div className="bg-stone-50 border border-stone-200 rounded-lg p-2.5 mb-3 space-y-1">
+                    {buy.minQualityDesc && (
+                      <div className="flex justify-between gap-2">
+                        <span className="text-stone-500">Wymagania:</span>
+                        <span className="font-semibold text-stone-800 text-right">{buy.minQualityDesc}</span>
                       </div>
-
-                      <div className="flex gap-1.5 pt-1">
-                        <button
-                          type="button"
-                          onClick={() =>
-                            sellGoods(
-                              selectedBuyer,
-                              item.resId,
-                              1,
-                              offeredUnitPrice,
-                              itemInstallments,
-                              item.itemTitle,
-                              item.specialCategory
-                            )
-                          }
-                          disabled={item.amt < 1 || remainingSell < 1}
-                          className="flex-1 bg-green-700 hover:bg-green-800 text-white py-2 rounded-lg text-xs font-semibold disabled:opacity-40"
-                        >
-                          Sprzedaj 1x
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() =>
-                            sellGoods(
-                              selectedBuyer,
-                              item.resId,
-                              10,
-                              offeredUnitPrice,
-                              itemInstallments,
-                              item.itemTitle,
-                              item.specialCategory
-                            )
-                          }
-                          disabled={item.amt < 10 || remainingSell < 10}
-                          className="flex-1 bg-green-800 hover:bg-green-900 text-white py-2 rounded-lg text-xs font-semibold disabled:opacity-40"
-                        >
-                          10x
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() =>
-                            sellGoods(
-                              selectedBuyer,
-                              item.resId,
-                              50,
-                              offeredUnitPrice,
-                              itemInstallments,
-                              item.itemTitle,
-                              item.specialCategory
-                            )
-                          }
-                          disabled={item.amt < 50 || remainingSell < 50}
-                          className="flex-1 bg-green-900 hover:bg-black text-white py-2 rounded-lg text-xs font-semibold disabled:opacity-40"
-                        >
-                          50x
-                        </button>
+                    )}
+                    {buy.priceTierDesc && (
+                      <div className="flex justify-between gap-2">
+                        <span className="text-stone-500">Stawki:</span>
+                        <span className="font-semibold text-stone-800 text-right">{buy.priceTierDesc}</span>
                       </div>
-                    </div>
-                  )}
+                    )}
+                    {buy.complaints && (
+                      <div className="text-[11px] text-red-600 italic pt-0.5">
+                        ⚠ Ryzyko reklamacji przy niskiej jakości towaru.
+                      </div>
+                    )}
+                  </div>
                 </div>
-              );
-            })}
-          </div>
-        )}
+
+                {isRefused ? (
+                  <div className="text-xs text-red-700 italic bg-red-50 border border-red-200 rounded-lg p-2.5">
+                    Ten kupiec nie skupuje towaru tej klasy jakościowej.
+                  </div>
+                ) : (
+                  <div className="space-y-3">
+                    {/* Oferta cenowa */}
+                    <div
+                      className={`rounded-lg border p-2.5 ${
+                        isPriceRevealed
+                          ? 'bg-emerald-50 border-emerald-300'
+                          : 'bg-stone-50 border-stone-200'
+                      }`}
+                    >
+                      <div className="flex items-center justify-between gap-2 mb-1">
+                        <span className="text-[10px] uppercase font-semibold text-stone-500">
+                          {isPriceRevealed ? '✓ Konkretna oferta / 1 szt.' : 'Orientacyjnie / 1 szt.'}
+                        </span>
+                        {!isPriceRevealed && (
+                          <span className="text-[10px] font-mono text-stone-500">
+                            ±{unitRange.spreadPercent}%
+                          </span>
+                        )}
+                      </div>
+                      <div className="font-mono font-bold text-sm text-green-800">
+                        {isPriceRevealed
+                          ? formatMoney(unitWithInst, state)
+                          : formatMoneyRange(unitRange.min, unitRange.max, state)}
+                      </div>
+                      {qty > 1 && (
+                        <div className="text-[11px] text-stone-600 mt-1">
+                          Za {qty} szt.:{' '}
+                          <strong className="font-mono text-stone-900">
+                            {isPriceRevealed
+                              ? formatMoney(totalWithInst, state)
+                              : formatMoneyRange(totalRange.min, totalRange.max, state)}
+                          </strong>
+                        </div>
+                      )}
+                    </div>
+
+                    {/* Wybór ilości */}
+                    <div>
+                      <div className="flex justify-between text-[10px] text-stone-500 uppercase font-semibold mb-1">
+                        <span>Liczba sztuk:</span>
+                        <span className="font-mono text-stone-700">Wybrano: {qty} szt.</span>
+                      </div>
+                      <div className="flex flex-wrap gap-1">
+                        {presetAmounts.map((n) => (
+                          <button
+                            key={n}
+                            type="button"
+                            onClick={() => setSelectedAmount(offerKey, n)}
+                            className={`flex-1 min-w-[44px] py-1 rounded text-[11px] font-semibold border transition ${
+                              qty === n
+                                ? 'bg-stone-900 text-white border-stone-900'
+                                : 'bg-white text-stone-700 border-stone-300 hover:bg-stone-100'
+                            }`}
+                          >
+                            {n === maxForItem && n > 1 && n !== 10 && n !== 50 ? `Maks. (${n})` : `${n}x`}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+
+                    {/* Wybór rat */}
+                    <div>
+                      <div className="text-[10px] text-stone-500 uppercase font-semibold mb-1">
+                        Warunki płatności (sprzedaż bezpośrednia):
+                      </div>
+                      <div className="grid grid-cols-5 gap-1">
+                        {INSTALLMENT_OPTIONS.map((inst) => (
+                          <button
+                            key={inst}
+                            type="button"
+                            onClick={() => setInst(offerKey, inst)}
+                            className={`py-1 rounded text-[10px] font-semibold border transition ${
+                              itemInstallments === inst
+                                ? 'bg-stone-900 text-white border-stone-900'
+                                : 'bg-white text-stone-700 border-stone-300 hover:bg-stone-100'
+                            }`}
+                          >
+                            {inst === 1 ? '1x' : `${inst}r.`}
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+
+                    {/* 4 opcje akcji dla oferty */}
+                    <div className="space-y-1.5 pt-1">
+                      <button
+                        type="button"
+                        onClick={() => askBuyerPrice(buy, selectedItem.resId, offeredUnitPrice)}
+                        disabled={isPriceRevealed || remainingInquiries <= 0}
+                        className="w-full py-1.5 px-3 rounded-lg border border-blue-300 bg-blue-50 hover:bg-blue-100 text-blue-900 font-semibold transition disabled:opacity-45"
+                      >
+                        {isPriceRevealed
+                          ? '✓ Dokładna cena znana'
+                          : `🔍 Zapytaj o cenę (${remainingInquiries}/${maxInquiries})`}
+                      </button>
+
+                      <button
+                        type="button"
+                        onClick={() =>
+                          sellGoods(
+                            buy,
+                            selectedItem.resId,
+                            qty,
+                            effectiveUnitPrice,
+                            itemInstallments,
+                            selectedItem.itemTitle,
+                            selectedItem.specialCategory
+                          )
+                        }
+                        disabled={qty < 1 || maxForItem < 1}
+                        className="w-full py-2 px-3 rounded-lg bg-green-700 hover:bg-green-800 text-white font-bold transition disabled:opacity-40"
+                      >
+                        💰 Sprzedaż bezpośrednia ({qty} szt.)
+                      </button>
+
+                      {alreadyNegotiating ? (
+                        <div className="text-center py-1.5 px-2 rounded-lg border border-blue-300 bg-blue-50 text-blue-900 font-bold text-[11px]">
+                          🤝 Negocjacje w toku (sprawdź Skrzynkę w nast. turze)
+                        </div>
+                      ) : (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setNegDraft({
+                              buyer: buy,
+                              resId: selectedItem.resId,
+                              productName: selectedItem.itemTitle,
+                              specialCategory: selectedItem.specialCategory,
+                              maxAmount: selectedItem.amt,
+                              baselineUnitPrice: effectiveUnitPrice,
+                              amount: Math.min(selectedItem.amt, Math.max(1, qty)),
+                              unitPrice: Math.max(1, Math.round(effectiveUnitPrice * 1.15)),
+                              installmentShare: 0,
+                              installments: 1,
+                              barter: false,
+                              employeeSwap: 'none',
+                              equityPercent: 0,
+                              officeItemId: null,
+                            })
+                          }
+                          className="w-full py-1.5 px-3 rounded-lg border border-amber-400 bg-amber-50 hover:bg-amber-100 text-amber-950 font-bold transition"
+                        >
+                          🤝 Negocjuj warunki
+                        </button>
+                      )}
+
+                      {fraudStatus ? (
+                        <div
+                          className={`text-center py-1.5 px-2 rounded-lg border text-[11px] font-bold ${
+                            fraudStatus === 'success'
+                              ? 'bg-amber-50 border-amber-300 text-amber-900'
+                              : 'bg-red-50 border-red-300 text-red-800'
+                          }`}
+                        >
+                          {fraudStatus === 'success'
+                            ? '🎭 Oszustwo udane w tej turze'
+                            : '🚨 Wpadka przy oszustwie w tej turze'}
+                        </div>
+                      ) : (
+                        <button
+                          type="button"
+                          onClick={() =>
+                            attemptSellFraud(
+                              buy,
+                              selectedItem.resId,
+                              qty,
+                              effectiveUnitPrice,
+                              selectedItem.itemTitle
+                            )
+                          }
+                          disabled={qty < 1 || remainingSell < qty}
+                          title="Wyślij pustą paczkę i spróbuj zgarnąć pieniądze bez utraty towaru. Wpadka mocno zbija reputację."
+                          className="w-full py-2 px-3 rounded-lg bg-red-600 hover:bg-red-700 text-white font-bold uppercase tracking-wide transition disabled:opacity-40"
+                        >
+                          🚨 OSZUSTWO ({qty} szt.)
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                )}
+              </div>
+            );
+          })}
+        </div>
       </div>
     );
   }
 
   // =========================================================================
-  // WIDOK 1: PRZEGLĄD KONTRAHENTÓW (ODBIORCÓW)
+  // WIDOK 1: LISTA TOWARÓW W MAGAZYNIE
   // =========================================================================
   return (
     <div className="p-4 md:p-6">
       <div className="flex flex-col lg:flex-row justify-between items-start lg:items-center mb-6 gap-3">
         <div>
           <h1 className="text-2xl font-bold">
-            💰 Sprzedawaj {canSelfSellProduction ? 'Towar i Wyroby Własne' : 'Towar'} (Odbiorcy)
+            💰 Sprzedawaj {canSelfSellProduction ? 'Towar i Wyroby Własne' : 'Towar'} (Magazyn)
           </h1>
           <p className="text-sm text-stone-600">
-            Dostępni odbiorcy w tym kwartale: <strong>{buyers.length}</strong>. Kliknij kontrahenta, aby sprzedać mu produkty z magazynu.
+            Kliknij towar w magazynie, aby zobaczyć oferty potencjalnych kupców ({buyers.length} w tej turze, limit: {maxBuyers}).
           </p>
         </div>
 
         <div className="flex flex-wrap items-center gap-2.5 shrink-0">
           <div className="bg-white border border-stone-200 rounded-lg px-3.5 py-2 shadow-sm text-right">
-            <div className="text-[10px] text-stone-500 uppercase font-semibold">Odbiorcy / kw.</div>
-            <div className="text-base font-bold font-mono text-stone-900">{buyers.length}</div>
+            <div className="text-[10px] text-stone-500 uppercase font-semibold">Kupcy / kw.</div>
+            <div className="text-base font-bold font-mono text-stone-900">
+              {buyers.length} / {maxBuyers}
+            </div>
           </div>
 
           <div className="bg-white border border-stone-200 rounded-lg px-3.5 py-2 shadow-sm text-right">
-            <div className="text-[10px] text-stone-500 uppercase font-semibold">Towar w magazynie</div>
+            <div className="text-[10px] text-stone-500 uppercase font-semibold">Zapytania o cenę</div>
             <div className="text-base font-bold font-mono text-stone-900">
-              {totalSellableUnits} szt.
+              {remainingInquiries} / {maxInquiries}
             </div>
           </div>
 
@@ -429,6 +1004,89 @@ export function SellScreen() {
         </div>
       </div>
 
+      {/* REKLAMACJE DO ROZPATRZENIA */}
+      {state.pendingComplaints?.length > 0 && (
+        <div className="bg-red-50 border border-red-300 rounded-lg p-4 mb-6">
+          <h2 className="text-sm font-bold text-red-900 mb-2">
+            📋 Reklamacje od kontrahentów ({state.pendingComplaints.length})
+          </h2>
+          <div className="space-y-2">
+            {state.pendingComplaints.map((comp) => (
+              <div
+                key={comp.id}
+                className="bg-white border border-red-200 rounded p-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs"
+              >
+                <div>
+                  <strong>{comp.buyerName}</strong> reklamuje towar <strong>„{comp.itemName}”</strong>.
+                  <span className="text-stone-500 ml-1">
+                    (Odrzucenie: -{comp.penalty} rep. publicznej i branżowej)
+                  </span>
+                </div>
+                <div className="flex gap-2 shrink-0">
+                  <button
+                    type="button"
+                    onClick={() => resolveComplaint(comp.id, true)}
+                    className="px-3 py-1.5 rounded bg-emerald-700 hover:bg-emerald-800 text-white font-semibold"
+                  >
+                    Uznaj (-{formatMoney(complaintRefundCost, state)}, +2 rep.)
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => resolveComplaint(comp.id, false)}
+                    className="px-3 py-1.5 rounded bg-red-600 hover:bg-red-700 text-white font-semibold"
+                  >
+                    Odrzuć (-{comp.penalty} rep.)
+                  </button>
+                </div>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
+
+      {/* NEGOCJACJE I LICYTACJE W TOKU */}
+      {(activeNegotiations.length > 0 || activeAuctions.length > 0) && (
+        <div className="bg-blue-50 border border-blue-200 rounded-lg p-4 mb-6 space-y-2 text-xs">
+          <h2 className="text-sm font-bold text-blue-950">
+            🤝 Aktywne negocjacje ({activeNegotiations.length}) i licytacje ({activeAuctions.length})
+          </h2>
+          <div className="space-y-1.5">
+            {activeNegotiations.map(n => (
+              <div
+                key={n.id}
+                className="bg-white border border-blue-100 rounded p-2 flex flex-col sm:flex-row sm:items-center justify-between gap-1"
+              >
+                <span>
+                  🤝 <strong>{n.buyerName}</strong> — {n.amount} szt. „{n.productName}” (
+                  {formatMoney(n.proposed.unitPrice, state)}/szt.)
+                </span>
+                <span className="font-semibold text-blue-800">
+                  {n.status === 'pending'
+                    ? 'Oczekuje na odpowiedź w nast. turze'
+                    : 'Odpowiedź czeka w Skrzynce odbiorczej!'}
+                </span>
+              </div>
+            ))}
+            {activeAuctions.map(a => (
+              <div
+                key={a.id}
+                className="bg-white border border-indigo-100 rounded p-2 flex flex-col sm:flex-row sm:items-center justify-between gap-1"
+              >
+                <span>
+                  🔨 Licytacja: {a.amount} szt. „{a.productName}” ({a.participants.length} kupców, cena min.{' '}
+                  {formatMoney(a.reserveUnitPrice, state)}/szt.)
+                </span>
+                <span className="font-semibold text-indigo-800">
+                  {a.status === 'pending'
+                    ? 'Wynik w nast. turze'
+                    : `Wygrał ${a.winnerBuyerName} — zatwierdź w Skrzynce!`}
+                </span>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
+
       {remainingSell === 0 && (
         <div className="bg-amber-50 border border-amber-200 text-amber-950 rounded-lg p-3.5 mb-5 text-xs sm:text-sm">
           ⚠ Wykorzystałeś całą przepustowość sprzedażową na ten kwartał ({sellLimit} szt.). Zatrudnij więcej pracowników w zakładce <b>Pracownicy</b>, aby zwiększyć limit obrotu.
@@ -445,13 +1103,14 @@ export function SellScreen() {
       {state.pendingSales?.length > 0 && (
         <div className="bg-amber-50 border border-amber-200 rounded-lg p-4 mb-6">
           <h2 className="text-sm font-bold text-amber-900 mb-2">
-            🚚 Zamówienia wysłane do kontrahentów (ostateczne rozliczenie w wiadomości w następnej turze)
+            🚚 Zamówienia wysłane do kontrahentów (rozliczenie w podsumowaniu kwartału)
           </h2>
           <div className="space-y-1.5">
             {state.pendingSales.map((sale: PendingSale) => {
-              const fallback = getRevenueRange(sale.estimatedRevenue, accuracy);
+              const fallback = getRevenueRange(sale.estimatedRevenue, accuracy, seniorAnalysts);
               const minRev = sale.minRevenue ?? fallback.min;
               const maxRev = sale.maxRevenue ?? fallback.max;
+              const isExact = sale.exactPrice || minRev === maxRev;
 
               return (
                 <div
@@ -467,7 +1126,9 @@ export function SellScreen() {
                     )}
                   </span>
                   <span className="font-mono font-bold text-amber-800">
-                    Orientacyjnie: {formatMoneyRange(minRev, maxRev, state)}
+                    {isExact
+                      ? `Uzgodniono: ${formatMoney(minRev, state)}`
+                      : `Orientacyjnie: ${formatMoneyRange(minRev, maxRev, state)}`}
                   </span>
                 </div>
               );
@@ -476,76 +1137,118 @@ export function SellScreen() {
         </div>
       )}
 
-      {/* Karty odbiorców — bez listy produktów w środku */}
-      <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
-        {buyers.map((buy) => {
-          const isCompetitor = buy.id.startsWith('comp_');
-          const minReqQuality = buy.req?.minQuality ?? 1;
-          const acceptedCount = enrichedStock.filter(item => item.quality >= minReqQuality).length;
+      {/* LISTA TOWARÓW W MAGAZYNIE */}
+      {enrichedStock.length === 0 ? (
+        <div className="text-sm text-stone-500 italic bg-white p-8 rounded-xl text-center border border-dashed border-stone-300">
+          Twój magazyn jest pusty ({totalSellableUnits} szt.). Sprowadź towar w zakładce <b>KUPUJ</b>
+          {canSelfSellProduction ? ' lub złóż wyroby w magazynie na ekranie PRODUKCJA.' : '.'}
+        </div>
+      ) : (
+        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
+          {enrichedStock.map((item) => {
+            const badge = item.specialCategory ? SPECIAL_BADGES[item.specialCategory] : null;
+            const interestedBuyers = buyers.filter(b => item.quality >= (b.req?.minQuality ?? 1));
 
-          return (
-            <button
-              key={buy.id}
-              type="button"
-              onClick={() => setSelectedBuyerId(buy.id)}
-              className={`text-left bg-white rounded-xl shadow-sm border p-4 flex flex-col justify-between transition hover:shadow-md hover:-translate-y-0.5 ${
-                isCompetitor
-                  ? 'border-amber-300 bg-amber-50/20 hover:border-amber-400'
-                  : 'border-stone-200 hover:border-stone-400'
-              }`}
-            >
-              <div>
-                <div className="flex justify-between items-start gap-2 mb-1.5">
-                  <h3 className="font-bold text-base text-stone-900">{buy.name}</h3>
-                  {isCompetitor && (
-                    <span className="text-[10px] bg-amber-100 text-amber-800 border border-amber-300 px-1.5 py-0.5 rounded font-bold uppercase shrink-0">
-                      Konkurencja
-                    </span>
-                  )}
-                </div>
+            let minEstOffer = Infinity;
+            let maxEstOffer = 0;
+            for (const buy of interestedBuyers) {
+              const offeredUnit = calculateBuyerOfferUnitPrice(
+                item.marketUnitPrice,
+                buy,
+                item.quality
+              );
+              const inquiryKey = getBuyerPriceInquiryKey(buy.id, item.resId);
+              const revealed = state.revealedBuyerPrices?.[inquiryKey];
+              if (typeof revealed === 'number') {
+                minEstOffer = Math.min(minEstOffer, revealed);
+                maxEstOffer = Math.max(maxEstOffer, revealed);
+              } else {
+                const r = getRevenueRange(offeredUnit, accuracy, seniorAnalysts);
+                minEstOffer = Math.min(minEstOffer, r.min);
+                maxEstOffer = Math.max(maxEstOffer, r.max);
+              }
+            }
 
-                <p className="text-xs text-stone-600 mb-3 min-h-[32px]">{buy.desc}</p>
+            return (
+              <button
+                key={item.resId}
+                type="button"
+                onClick={() => openItemDetail(item.resId, item.amt, item.marketUnitPrice)}
+                className={`text-left bg-white rounded-xl shadow-sm border p-4 flex flex-col justify-between transition hover:shadow-md hover:-translate-y-0.5 ${
+                  item.specialCategory === 'bialy_kruk'
+                    ? 'border-purple-400 bg-purple-50/20 hover:border-purple-500'
+                    : interestedBuyers.length === 0
+                      ? 'border-red-200 hover:border-red-300'
+                      : 'border-stone-200 hover:border-stone-400'
+                }`}
+              >
+                <div>
+                  <div className="flex flex-wrap items-start justify-between gap-2 mb-2">
+                    <h3 className="font-bold text-base text-stone-900">{item.itemTitle}</h3>
+                    {badge && (
+                      <span className={`text-[10px] font-bold px-1.5 py-0.5 rounded border shrink-0 ${badge.className}`}>
+                        {badge.label}
+                      </span>
+                    )}
+                  </div>
 
-                <div className="bg-stone-50 border border-stone-200 rounded-lg p-2.5 mb-3 space-y-1 text-xs">
-                  {buy.minQualityDesc && (
-                    <div className="flex justify-between gap-2">
-                      <span className="text-stone-500">Wymagania:</span>
-                      <span className="font-semibold text-stone-800 text-right">{buy.minQualityDesc}</span>
+                  <div className="grid grid-cols-3 gap-2 bg-stone-50 border border-stone-200 rounded-lg p-2.5 mb-3 text-center">
+                    <div>
+                      <div className="text-[10px] text-stone-500 uppercase">Jakość</div>
+                      <div className="font-mono font-bold text-sm text-blue-800">{item.quality}/10</div>
                     </div>
-                  )}
-                  {buy.priceTierDesc && (
-                    <div className="flex justify-between gap-2">
-                      <span className="text-stone-500">Stawki:</span>
-                      <span className="font-semibold text-stone-800 text-right">{buy.priceTierDesc}</span>
+                    <div>
+                      <div className="text-[10px] text-stone-500 uppercase">Magazyn</div>
+                      <div className="font-mono font-bold text-sm text-stone-900">{item.amt} szt.</div>
                     </div>
-                  )}
-                  {buy.complaints && (
-                    <div className="text-[11px] text-red-600 italic pt-0.5">
-                      ⚠ Ryzyko reklamacji przy niskiej jakości towaru.
+                    <div>
+                      <div className="text-[10px] text-stone-500 uppercase">Popyt</div>
+                      <div
+                        className={`font-mono font-bold text-sm ${
+                          item.demandPercent === null
+                            ? 'text-stone-500'
+                            : item.demandPercent >= 120
+                              ? 'text-emerald-700'
+                              : item.demandPercent <= 85
+                                ? 'text-red-700'
+                                : 'text-stone-800'
+                        }`}
+                      >
+                        {item.demandPercent !== null ? `${item.demandPercent}%` : '—'}
+                      </div>
                     </div>
-                  )}
-                </div>
-              </div>
+                  </div>
 
-              <div className="flex items-center justify-between pt-3 border-t border-stone-100 text-xs">
-                <span className="text-stone-500">
-                  {enrichedStock.length === 0 ? (
-                    'Pusty magazyn'
-                  ) : (
-                    <>
-                      Przyjmuje:{' '}
-                      <strong className={`font-mono ${acceptedCount > 0 ? 'text-emerald-700' : 'text-red-700'}`}>
-                        {acceptedCount} / {enrichedStock.length} poz.
+                  {interestedBuyers.length > 0 && Number.isFinite(minEstOffer) && (
+                    <div className="text-xs text-stone-600 mb-3">
+                      Oferty kupców / szt.:{' '}
+                      <strong className="font-mono text-green-800">
+                        {minEstOffer === maxEstOffer
+                          ? formatMoney(minEstOffer, state)
+                          : formatMoneyRange(minEstOffer, maxEstOffer, state)}
                       </strong>
-                    </>
+                    </div>
                   )}
-                </span>
-                <span className="font-bold text-stone-900">Sprzedaj →</span>
-              </div>
-            </button>
-          );
-        })}
-      </div>
+                </div>
+
+                <div className="flex items-center justify-between pt-3 border-t border-stone-100 text-xs">
+                  <span className="text-stone-500">
+                    Zainteresowani kupcy:{' '}
+                    <strong
+                      className={`font-mono ${
+                        interestedBuyers.length > 0 ? 'text-emerald-700' : 'text-red-700'
+                      }`}
+                    >
+                      {interestedBuyers.length} / {buyers.length}
+                    </strong>
+                  </span>
+                  <span className="font-bold text-stone-900">Zobacz oferty →</span>
+                </div>
+              </button>
+            );
+          })}
+        </div>
+      )}
     </div>
   );
 }

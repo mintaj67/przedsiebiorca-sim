@@ -67,6 +67,29 @@ export function getMaxProductsPerSupplier(state: GameState): number {
   return TRADE_OFFER_LIMITS.baseProductsPerSupplier + Math.max(0, productScouts);
 }
 
+/** Maksymalna liczba potencjalnych kupców (odbiorców) losowanych w bieżącej turze: bazowo 3 + scouci kupców. */
+export function getMaxBuyersPerTurn(state: GameState): number {
+  const buyerScouts = state.company.scouts?.buyers ?? 0;
+  return TRADE_OFFER_LIMITS.baseBuyers + Math.max(0, buyerScouts);
+}
+
+/** Limit zapytań o dokładną cenę w bieżącej turze: bazowo 2 + 2 za każdego Młodszego analityka. */
+export function getMaxPriceInquiriesPerTurn(state: GameState): number {
+  const juniors = state.company.scouts?.juniorAnalyst ?? 0;
+  return (
+    TRADE_OFFER_LIMITS.basePriceInquiries +
+    Math.max(0, juniors) * TRADE_OFFER_LIMITS.inquiriesPerJuniorAnalyst
+  );
+}
+
+export function getRemainingPriceInquiries(state: GameState): number {
+  return Math.max(0, getMaxPriceInquiriesPerTurn(state) - (state.priceInquiriesUsedThisTurn ?? 0));
+}
+
+export function getBuyerPriceInquiryKey(buyerId: string, resId: string): string {
+  return `${buyerId}__${resId}`;
+}
+
 export function getRemainingOfferStock(
   state: GameState,
   offer: Pick<TradeProductOffer, 'offerKey' | 'availableStock'>
@@ -126,15 +149,20 @@ export interface StoredTradeItemEstimate {
 }
 
 /**
- * Wylicza przedział orientacyjnego przychodu [min, max] na podstawie Dokładności Przewidywań (0-100%).
- * Przy 0% rozstrzał wynosi ±45%, a przy 100% maleje do ±5%.
+ * Wylicza przedział orientacyjnego przychodu [min, max] na podstawie Dokładności Przewidywań (0-100%)
+ * oraz liczby zatrudnionych Starszych analityków finansowych (każdy tnie szerokość rozrzutu o ~45%).
  */
 export function getRevenueRange(
   estimatedRevenue: number,
-  accuracy: number
+  accuracy: number,
+  seniorAnalysts = 0
 ): { min: number; max: number; spreadPercent: number } {
   const clampedAcc = Math.max(0, Math.min(100, accuracy ?? 50));
-  const spread = 0.45 - (clampedAcc / 100) * 0.40;
+  let spread = 0.45 - (clampedAcc / 100) * 0.40;
+  const safeSeniors = Math.max(0, seniorAnalysts);
+  if (safeSeniors > 0) {
+    spread = Math.max(0.015, spread * Math.pow(0.55, safeSeniors));
+  }
   const min = Math.max(1, Math.round(estimatedRevenue * (1 - spread)));
   const max = Math.max(min, Math.round(estimatedRevenue * (1 + spread)));
   return {
@@ -142,6 +170,20 @@ export function getRevenueRange(
     max,
     spreadPercent: Math.round(spread * 100),
   };
+}
+
+/** Deterministycznie ustala dokładną cenę za 1 szt., którą kupiec podaje po Zapytaniu o cenę. */
+export function rollExactBuyerUnitPrice(
+  state: GameState,
+  buyerId: string,
+  resId: string,
+  offeredUnitPrice: number
+): number {
+  const accuracy = state.company.reputation.dokladnoscPrzewidywan ?? 50;
+  const seniorAnalysts = state.company.scouts?.seniorAnalyst ?? 0;
+  const { min, max } = getRevenueRange(offeredUnitPrice, accuracy, seniorAnalysts);
+  const rng = makeRng(`${state.seed}:price-inquiry:${buyerId}:${resId}`, state.turn * 83 + 19);
+  return Math.max(1, Math.round(min + rng.next() * (max - min)));
 }
 
 /** Zwraca podkategorię towarową gracza (Handel lub Produkcja + Handel). */
@@ -276,10 +318,6 @@ function shuffleWithRng<T>(items: T[], rng: ReturnType<typeof makeRng>): T[] {
   return copy;
 }
 
-/**
- * Deterministycznie losuje statusy specjalne w bieżącym kwartale (towar deficytowy + opcjonalny hit).
- * Białe Kruki są planowane osobno z 1-turowym wyprzedzeniem przez `scheduleNextWhiteRaven`.
- */
 function getQuarterlySpecialMap(
   state: GameState,
   products: TradeProductDefinition[]
@@ -298,7 +336,6 @@ function getQuarterlySpecialMap(
   const normalPool = products.filter(p => !map.has(p.id) && !p.isMysteryBag);
   if (normalPool.length === 0) return map;
 
-  // Losowy TOWAR DEFICYTOWY (ok. 65% szans w kwartale)
   if (rng.next() < 0.65) {
     const deficitPick = rng.pick(normalPool);
     if (deficitPick) {
@@ -321,7 +358,7 @@ function getProductDemandFactor(
   special: TradeSpecialCategory | null
 ): number {
   const demandRng = makeRng(`${state.seed}:prod-random-demand:${productId}`, state.turn * 29 + 7);
-  let factor = 0.72 + demandRng.next() * 0.68; // 72% .. 140% losowo co turę
+  let factor = 0.72 + demandRng.next() * 0.68;
 
   if (special === 'hit_sezonu') factor *= 1.3;
   else if (special === 'deficytowy') factor *= 1.25;
@@ -350,7 +387,6 @@ function buildProductOffer(
   const isMysteryBag = Boolean(product.isMysteryBag);
   const rolledQuality = isMysteryBag ? 0 : rng.int(qRange[0], qRange[1]);
 
-  // Lekka korekta ceny w ramach zakresu jakości produktu
   const midQ = (qRange[0] + qRange[1]) / 2;
   const qualityPriceMod = isMysteryBag ? 1.0 : 1 + (rolledQuality - midQ) * 0.05;
 
@@ -460,7 +496,6 @@ function pickProductsForSupplier(
   };
 
   if (sup.tier === 'losowa') {
-    // Sprzedawcy z grupy „losowa” często mają 1–2 worki i resztę z całej puli
     const shuffledBags = shuffleWithRng(mysteryBags, rng);
     const bagTarget = Math.min(shuffledBags.length, rng.next() < 0.55 ? 2 : 1, maxProducts);
     for (let i = 0; i < bagTarget; i++) {
@@ -477,7 +512,6 @@ function pickProductsForSupplier(
     return picked;
   }
 
-  // Standardowi sprzedawcy: produkty z własnej półki (lub przypisane przez supplierIds/exclusiveSupplierId)
   const tierMatched = nonMystery.filter(p => {
     if (p.exclusiveSupplierId) return p.exclusiveSupplierId === sup.id;
     if (Array.isArray(p.supplierIds) && p.supplierIds.length > 0) {
@@ -487,7 +521,6 @@ function pickProductsForSupplier(
     return true;
   });
 
-  // Sporadycznie (12% szansy) nawet zwykły dostawca może dorzucić 1 worek „kot w worku”
   if (mysteryBags.length > 0 && rng.next() < 0.12) {
     addOne(rng.pick(mysteryBags));
   }
@@ -498,8 +531,6 @@ function pickProductsForSupplier(
     addOne(p);
   }
 
-  // Bezpiecznik: gdyby pula własnego tieru była krótsza niż limit ze scoutów produktowych,
-  // nie dublujemy produktów — pokazujemy wszystkie dostępne w tej półce (ew. bez wypychania obcym tierem).
   if (picked.length === 0 && eligibleProducts.length > 0) {
     addOne(eligibleProducts[0]);
   }
@@ -507,20 +538,13 @@ function pickProductsForSupplier(
   return picked;
 }
 
-/**
- * Planuje Białego Kruka z 1-turowym wyprzedzeniem i wrzuca artykuł do zakładki Newsy
- * z portalu branżowego (np. „Przegląd Tekstylny”). Wywoływane w `nextTurn`.
- */
 export function scheduleNextWhiteRaven(state: GameState): void {
-  // Jeśli zaplanowany Biały Kruk dotyczył poprzedniej tury — wygasł
   if (state.scheduledWhiteRaven && state.scheduledWhiteRaven.appearsOnTurn < state.turn) {
     state.scheduledWhiteRaven = null;
   }
 
-  // Jeśli już jest zaplanowany na tę lub następną turę — nie losujemy kolejnego
   if (state.scheduledWhiteRaven) return;
 
-  // Tylko dla firm działających w handlu i od tury 2 wzwyż
   const activeCats = getCategoryIdsForActivities(getCompanyActivities(state.company));
   if (!activeCats.includes('handel') || state.turn < 2) return;
 
@@ -532,7 +556,6 @@ export function scheduleNextWhiteRaven(state: GameState): void {
   if (validSuppliers.length === 0) return;
 
   const rng = makeRng(`${state.seed}:white-raven-schedule`, state.turn * 53 + 17);
-  // 22% szans na kwartał na zapowiedź Białego Kruka w prasie branżowej
   if (rng.next() >= 0.22) return;
 
   const pickedRaven = rng.pick(ravens);
@@ -592,7 +615,6 @@ export function generateTradeSuppliers(state: GameState): TradeSupplier[] {
 
   if (branchData?.suppliers) {
     const validSuppliers = branchData.suppliers.filter(s => {
-      // Gwarantujemy obecność zapowiedzianego dostawcy z Białym Krukiem
       if (activeRavenSchedule && s.id === activeRavenSchedule.supplierId) return true;
       return meetsSupplierRequirements(state, s);
     });
@@ -642,7 +664,6 @@ export function generateTradeSuppliers(state: GameState): TradeSupplier[] {
     }
   }
 
-  // Okazjonalna oferta od aktywnego konkurenta (nie w stanie wojny)
   const eligibleComps = (state.competitors ?? []).filter(
     c => (c.status ?? 'active') === 'active' && !c.atWarWithPlayer
   );
@@ -695,7 +716,6 @@ export function generateTradeSuppliers(state: GameState): TradeSupplier[] {
     }
   }
 
-  // Jeśli w tej turze pojawia się zapowiedziany Biały Kruk — ten dostawca musi znaleźć się w wylosowanej puli
   if (activeRavenSchedule) {
     const pinned = builtSuppliers.find(s => s.id === activeRavenSchedule.supplierId);
     const others = shuffleWithRng(
@@ -709,15 +729,14 @@ export function generateTradeSuppliers(state: GameState): TradeSupplier[] {
 }
 
 /**
- * Wspólna lista odbiorców bez mnożników x2–x4:
- * każdy odbiorca ma ukryty profil cenowy wokół ceny rynkowej (priceBias ~0.88–1.22)
- * oraz słowne opisy oczekiwań i wypłacalności.
+ * Wspólna lista potencjalnych kupców (bazowo 3 na turę + scouci kupców).
  */
 export function generateTradeBuyers(state: GameState): TradeBuyer[] {
   const goodsAct = getGoodsActivityId(state);
   const categoryId = getCategoryId(goodsAct) || '';
   const tradeRecord = tradeData as unknown as Record<string, TradeDataJson>;
   const prodRecord = productionData as unknown as Record<string, TradeDataJson>;
+  const maxBuyers = getMaxBuyersPerTurn(state);
 
   const branchData = goodsAct.startsWith('prod_')
     ? (prodRecord[goodsAct] || tradeRecord[goodsAct] || prodRecord.default || tradeRecord.default || tradeRecord.handel_odziez)
@@ -800,13 +819,9 @@ export function generateTradeBuyers(state: GameState): TradeBuyer[] {
     }
   }
 
-  return shuffleWithRng(result, rng).slice(0, 3);
+  return shuffleWithRng(result, rng).slice(0, maxBuyers);
 }
 
-/**
- * Rozpoznaje towar handlowy składowany w magazynie (`item__<productId>__q<quality>`
- * lub starszy format `<supplierId>_<quality>`) i wylicza jego bieżącą wartość rynkową w tym kwartale.
- */
 export function estimateStoredTradeItem(
   state: GameState,
   resId: string
@@ -824,7 +839,6 @@ export function estimateStoredTradeItem(
     const qStr = (parts[2] ?? 'q1').replace(/^q/, '');
     const parsedQuality = Math.min(10, Math.max(1, parseInt(qStr, 10) || 1));
 
-    // 1. Sprawdzenie czy to unikalny Biały Kruk
     const ravenDef =
       (branchData.whiteRavens ?? []).find(r => r.id === productId) ??
       allRavens.find(r => r.id === productId);
@@ -846,7 +860,6 @@ export function estimateStoredTradeItem(
       };
     }
 
-    // 2. Standardowy produkt (lub rozpakowany worek)
     const def =
       branchProducts.find(p => p.id === productId) ??
       allCatalog.find(p => p.id === productId);
@@ -855,14 +868,12 @@ export function estimateStoredTradeItem(
       const special = specialMap.get(def.id) ?? def.alwaysSpecial ?? null;
       const demandFactor = getProductDemandFactor(state, def.id, special);
 
-      // Skalowanie wartości rynkowej według realnie wylosowanej jakości (szczególnie ważne dla worków 1–10)
       const qRange = def.qualityRange ?? [def.quality ?? parsedQuality, def.quality ?? parsedQuality];
       const midQ = (qRange[0] + qRange[1]) / 2;
       const qualityScale = def.isMysteryBag
         ? Math.max(0.4, Math.min(2.1, 0.4 + ((parsedQuality - 1) / 9) * 1.7))
         : Math.max(0.8, Math.min(1.25, 1 + (parsedQuality - midQ) * 0.08));
 
-      // Delikatna marża handlowa + premie dla kategorii specjalnych (bez mnożników x3)
       let specialSellMod = 1.15;
       if (special === 'hit_sezonu') specialSellMod = 1.32;
       else if (special === 'deficytowy') specialSellMod = 1.42;
@@ -895,7 +906,6 @@ export function estimateStoredTradeItem(
     };
   }
 
-  // Fallback dla starszych zapisów sprzed aktualizacji produktów
   const legacyParts = resId.split('_');
   const quality = Math.min(10, Math.max(1, parseInt(legacyParts[legacyParts.length - 1], 10) || 1));
   return {
@@ -909,10 +919,6 @@ export function estimateStoredTradeItem(
   };
 }
 
-/**
- * Wylicza ofertową cenę za 1 szt. u konkretnego odbiorcy na podstawie bieżącej ceny rynkowej towaru
- * (bez mnożnika x2–x4 — profil cenowy odbiorcy + lekkie dopasowanie do jakości).
- */
 export function calculateBuyerOfferUnitPrice(
   marketUnitPrice: number,
   buyer: TradeBuyer,
