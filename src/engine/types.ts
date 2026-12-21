@@ -41,6 +41,50 @@ export interface ScheduledWhiteRaven {
   appearsOnTurn: number;
 }
 
+// --- Zjawiska globalne i radykalna polityka rządu ---
+export type WorldEventKind = 'market' | 'policy';
+export type WorldEventType =
+  | 'hyperinflation'
+  | 'zero_demand'
+  | 'mega_demand'
+  | 'product_ban'
+  | 'tax_crackdown'
+  | 'market_frenzy'
+  | 'policy_social_tax'
+  | 'policy_state_control'
+  | 'policy_deregulation'
+  | 'policy_protectionism'
+  | 'policy_cooling';
+
+export interface WorldEvent {
+  id: string;
+  type: WorldEventType;
+  kind: WorldEventKind;
+  title: string;
+  badge: string;
+  description: string;
+  startedTurn: number;
+  turnsLeft: number;
+  totalTurns: number;
+  bannedProductIds?: string[];
+  bannedProductNames?: string[];
+  partyId?: string;
+}
+
+export interface WorldModifiers {
+  demandMultiplier: number;
+  productionPriceMultiplier: number;
+  inflationTargetDelta: number;
+  taxRateDelta: number;
+  wageMultiplier: number;
+  loanRateDelta: number;
+  taxOfficePenaltyMultiplier: number;
+  taxOfficeThresholdDelta: number;
+  aiAggressionMultiplier: number;
+  employeeUnrestChanceBonus: number;
+  bannedProductIds: string[];
+}
+
 export type TurnActionTarget =
   | 'main'
   | 'news'
@@ -372,10 +416,10 @@ export interface NewsItem {
   resolved?: boolean;
   resolvedChoiceId?: string;
   onExpireEffects?: EventEffects;
-  /** Powiązana negocjacja handlowa (obsługiwana w Skrzynce odbiorczej) */
   negotiationId?: string;
-  /** Powiązana licytacja handlowa (obsługiwana w Skrzynce odbiorczej) */
   auctionId?: string;
+  fraudCaseId?: string;
+  buyFraudCaseId?: string;
 }
 
 export interface ChoiceResult {
@@ -426,19 +470,82 @@ export type InstallmentOption = 1 | 2 | 6 | 12 | 24;
 export type TradeSpecialCategory = 'hit_sezonu' | 'deficytowy' | 'bialy_kruk';
 export type TradeQualityTier = 'slaba' | 'solidna' | 'wysoka' | 'losowa';
 export type EmployeeSwapMode = 'none' | 'take_worker' | 'give_worker';
+export type SellFraudMethod = 'nothing' | 'newspapers' | 'horse_head';
+export type SellFraudExcuseId =
+  | 'blame_post'
+  | 'wrong_address'
+  | 'already_arrived'
+  | 'dog_ate'
+  | 'bad_condition'
+  | 'mistake'
+  | 'valuable_newspapers';
+
+export type BuyFraudMethod = 'fake_transfer' | 'newspapers' | 'horse_head';
+export type BuyFraudExcuseId =
+  | 'blame_bank'
+  | 'wrong_account'
+  | 'already_paid'
+  | 'dog_ate_cash'
+  | 'bank_error'
+  | 'mistake_envelope'
+  | 'valuable_newspapers_buy';
+
+export interface PendingSellFraud {
+  id: string;
+  createdTurn: number;
+  method: SellFraudMethod;
+  buyerId: string;
+  buyerName: string;
+  buyerIsCompetitor: boolean;
+  resId: string;
+  productName: string;
+  amount: number;
+  lootAmount: number;
+  status:
+    | 'pending'
+    | 'ignored'
+    | 'awaiting_excuse'
+    | 'awaiting_followup'
+    | 'resolved_success'
+    | 'resolved_neutral_sent'
+    | 'resolved_neutral_ignored'
+    | 'resolved_fail';
+  chosenExcuse?: SellFraudExcuseId;
+  replyText?: string;
+}
+
+export interface PendingBuyFraud {
+  id: string;
+  createdTurn: number;
+  method: BuyFraudMethod;
+  supplierId: string;
+  supplierName: string;
+  supplierIsCompetitor: boolean;
+  offerKey: string;
+  productId: string;
+  productName: string;
+  amount: number;
+  owedAmount: number;
+  status:
+    | 'pending'
+    | 'ignored'
+    | 'awaiting_excuse'
+    | 'awaiting_followup'
+    | 'resolved_success'
+    | 'resolved_neutral_paid'
+    | 'resolved_neutral_ignored'
+    | 'resolved_fail';
+  chosenExcuse?: BuyFraudExcuseId;
+  replyText?: string;
+}
 
 export interface TradeNegotiationTerms {
   unitPrice: number;
-  /** Udział kwoty rozkładany na raty: 0 (całość od razu), 0.25, 0.5, 0.75 lub 1 (całość w ratach) */
   installmentShare: number;
   installments: InstallmentOption;
-  /** Czy 30% wartości kontraktu ma być rozliczone w barterze (towarem od kupca) */
   barter: boolean;
-  /** Wymiana pracownika w ramach umowy */
   employeeSwap: EmployeeSwapMode;
-  /** Przekazany procent udziałów (tylko dla firm konkurencyjnych) */
   equityPercent: number;
-  /** ID przedmiotu z biura dorzucanego jako bonus do transakcji */
   officeItemId: string | null;
 }
 
@@ -538,6 +645,7 @@ export interface TradeProductOffer {
   specialCategory: TradeSpecialCategory | null;
   isExclusive: boolean;
   availableStock: number | null;
+  isBanned?: boolean;
 }
 
 export interface TradeSupplier {
@@ -573,14 +681,48 @@ export interface TradeBuyer {
   };
 }
 
+export type ProductionIngredientRole = 'main' | 'optional';
+export type ProductionRecipeTier = 'simple' | 'medium' | 'advanced';
+
+export interface ProductionOptionalEffect {
+  qualityBonus?: number;
+  priceMultiplier?: number;
+  yieldBonusPercent?: number;
+}
+
 export interface ProductionIngredient {
   id: string;
   name: string;
   desc: string;
+  role?: ProductionIngredientRole;
+  activities?: string[];
   quality: number;
+  qualityRange?: [number, number];
   unitCost: number;
+  baseWholesalePrice?: number;
+  optionalEffect?: ProductionOptionalEffect;
+  req?: {
+    minRepBranza?: number;
+    minRepMafia?: number;
+  };
+}
+
+export interface ProductionRecipeIngredient {
+  ingredientId: string;
+  amount: number;
+}
+
+export interface ProductionRecipe {
+  id: string;
+  name: string;
+  desc: string;
+  activityId: string;
+  tier: ProductionRecipeTier;
+  ingredients: ProductionRecipeIngredient[];
+  optionalIngredientIds?: string[];
   baseWholesalePrice: number;
   req?: {
+    minSize?: CompanySize;
     minRepBranza?: number;
     minRepMafia?: number;
   };
@@ -601,6 +743,7 @@ export interface ProductionTool {
 
 export interface ProductionDataFile {
   ingredients: ProductionIngredient[];
+  recipes?: ProductionRecipe[];
   tools: ProductionTool[];
   default?: {
     suppliers: TradeSupplier[];
@@ -797,17 +940,17 @@ export interface GameState {
   lastTradeNotice?: string | null;
   productionWorkersUsedThisTurn?: number;
   productionUsedThisTurn?: number;
+  productionOfferPurchasedThisTurn?: Record<string, number>;
   tradeBoughtThisTurn?: number;
   tradeSoldThisTurn?: number;
   tradeOfferPurchasedThisTurn?: Record<string, number>;
   priceInquiriesUsedThisTurn?: number;
   revealedBuyerPrices?: Record<string, number>;
-  fraudAttemptedThisTurn?: Record<string, 'success' | 'fail'>;
-  /** Aktywne i oczekujące negocjacje handlowe */
+  fraudAttemptedThisTurn?: Record<string, 'pending' | 'success' | 'fail'>;
   pendingNegotiations?: TradeNegotiation[];
-  /** Aktywne i rozstrzygnięte licytacje towaru */
   pendingAuctions?: PendingAuction[];
-  /** Należności ratalne z wynegocjowanych kontraktów (wpływają co kwartał) */
+  pendingSellFrauds?: PendingSellFraud[];
+  pendingBuyFrauds?: PendingBuyFraud[];
   tradeReceivables?: TradeReceivable[];
   interactionPoints: number;
   competitors: Competitor[];
@@ -816,6 +959,7 @@ export interface GameState {
   activeWars?: ActiveWar[];
   tributes?: TributeObligation[];
   pendingWarResolution?: PendingWarResolution | null;
+  activeWorldEvents?: WorldEvent[];
 
   macroStats: {
     unemployment: number;

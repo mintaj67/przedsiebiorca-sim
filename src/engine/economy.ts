@@ -1,6 +1,7 @@
 import type { GameState, Ideology, Party, Wplywy, Wydatki } from './types';
 import {
   WORKER_CONFIG,
+  SCOUT_CONFIG,
   SKARBOWKA_DECAY_BEZ_UMOWY,
   SKARBOWKA_DECAY_ZLECENIE,
   SKARBOWKA_GAIN_UOP,
@@ -8,6 +9,7 @@ import {
   ACCOUNTANT_BONUS,
 } from './constants';
 import { makeRng } from './rng';
+import { getWorldModifiers } from './worldEvents';
 import partiesData from '../data/parties.json';
 
 const CZYNSZ = 2500;
@@ -88,7 +90,8 @@ function addWydatki(target: Wydatki, src?: Partial<Wydatki>): void {
 /**
  * Wylicza bieżącą stawkę podatku dochodowego:
  * - baza 15% + modyfikator ideologii partii premiera,
- * - jeśli prezydent jest z przeciwnego obozu (kohabitacja), weto łagodzi zmianę rządu o 50%.
+ * - przy kohabitacji weto prezydenta łagodzi zmianę rządu o 50%,
+ * - doliczany jest wpływ aktywnych ustaw z worldEvents.ts (klamra 3%–42%).
  */
 export function getTaxRate(state: GameState): number {
   const allParties = partiesData as Party[];
@@ -105,20 +108,14 @@ export function getTaxRate(state: GameState): number {
 
   const presidentDelta = presidentParty ? (IDEOLOGY_TAX_DELTA[presidentParty.ideology] ?? 0) : 0;
 
-  // Kohabitacja: premier i prezydent ciągną podatki w przeciwne strony -> weto łagodzi o połowę
   const isCohabitation = premierDelta * presidentDelta < 0;
   const effectiveDelta = isCohabitation ? premierDelta * 0.5 : premierDelta;
+  const worldMods = getWorldModifiers(state);
 
-  const rawRate = BASE_TAX_RATE + effectiveDelta;
-  return Math.round(Math.max(0.05, Math.min(0.35, rawRate)) * 1000) / 1000;
+  const rawRate = BASE_TAX_RATE + effectiveDelta + worldMods.taxRateDelta;
+  return Math.round(Math.max(0.03, Math.min(0.42, rawRate)) * 1000) / 1000;
 }
 
-/**
- * Zwraca zagregowane wpływy i wydatki dla wybranego przedziału:
- * - 'quarter': ostatni rozliczony kwartał (lub bieżący, jeśli jeszcze nie zamknięto żadnego),
- * - 'year': ostatnie 4 rozliczone kwartały krocząco,
- * - 'all': całokształt (wszystkie rozliczone kwartały + bieżąca tura).
- */
 export function getAggregatedFinances(
   state: GameState,
   period: FinancePeriod
@@ -213,19 +210,16 @@ export function scaleByInflation(amount: number, state: GameState): number {
   return Math.round(amount * getPriceIndex(state));
 }
 
-/**
- * Kwartalne oprocentowanie nowego kredytu zależne od bieżącej rocznej stopy inflacji.
- * Bank: marża 1.5% + 85% inflacji kwartalnej (min. 2%, max. 15%).
- * Szara strefa: +4.5 p.p. ponad bank.
- */
 export function getLoanQuarterlyRate(
   source: 'bank' | 'szara_strefa',
-  annualInflationRate: number
+  annualInflationRate: number,
+  loanRateDelta = 0
 ): number {
   const safeAnnual = Math.max(0, annualInflationRate);
   const quarterlyInflation = Math.pow(1 + safeAnnual / 100, 0.25) - 1;
   const bankRate = Math.min(0.15, Math.max(0.02, 0.015 + quarterlyInflation * 0.85));
-  const raw = source === 'bank' ? bankRate : bankRate + 0.045;
+  const base = source === 'bank' ? bankRate : bankRate + 0.045;
+  const raw = Math.max(0.015, Math.min(0.25, base + loanRateDelta));
   return Math.round(raw * 1000) / 1000;
 }
 
@@ -251,22 +245,34 @@ export function tickEconomy(state: GameState): GameState {
   const c = structuredClone(state.company);
   const f = c.finances;
   const priceIndex = getPriceIndex(state);
+  const worldMods = getWorldModifiers(state);
 
   const quarterlyRevenue = Math.max(0, f.wplywy.przychodyZDzialalnosci);
 
+  const scouts = c.scouts ?? { sales: 0, product: 0 };
+  const rawScoutWages =
+    (scouts.sales ?? 0)         * SCOUT_CONFIG.sales.wage +
+    (scouts.product ?? 0)       * SCOUT_CONFIG.product.wage +
+    (scouts.buyers ?? 0)        * SCOUT_CONFIG.buyers.wage +
+    (scouts.juniorAnalyst ?? 0) * SCOUT_CONFIG.juniorAnalyst.wage +
+    (scouts.seniorAnalyst ?? 0) * SCOUT_CONFIG.seniorAnalyst.wage;
+
   const rawLegalWages =
     c.employees.zlecenie * WORKER_CONFIG.zlecenie.wage +
-    c.employees.uop      * WORKER_CONFIG.uop.wage;
+    c.employees.uop      * WORKER_CONFIG.uop.wage +
+    rawScoutWages;
   const rawIllegalWages = c.employees.bezUmowy * WORKER_CONFIG.bezUmowy.wage;
 
-  const legalWages = Math.round(rawLegalWages * priceIndex);
-  const wages = Math.round((rawLegalWages + rawIllegalWages) * priceIndex);
+  const legalWages = Math.round(rawLegalWages * priceIndex * worldMods.wageMultiplier);
+  const wages = Math.round((rawLegalWages + rawIllegalWages) * priceIndex * worldMods.wageMultiplier);
   const rent = Math.round(CZYNSZ * priceIndex);
 
-  let skarbowkaDelta =
-    c.employees.bezUmowy * SKARBOWKA_DECAY_BEZ_UMOWY +
-    c.employees.zlecenie * SKARBOWKA_DECAY_ZLECENIE +
-    c.employees.uop      * SKARBOWKA_GAIN_UOP;
+  const unstableContractsDecay =
+    (c.employees.bezUmowy * SKARBOWKA_DECAY_BEZ_UMOWY +
+      c.employees.zlecenie * SKARBOWKA_DECAY_ZLECENIE) *
+    worldMods.taxOfficePenaltyMultiplier;
+
+  let skarbowkaDelta = unstableContractsDecay + c.employees.uop * SKARBOWKA_GAIN_UOP;
 
   let accountantCost = 0;
   if (c.hasAccountant) {
@@ -274,14 +280,13 @@ export function tickEconomy(state: GameState): GameState {
     accountantCost = Math.round(ACCOUNTANT_COST * priceIndex);
   }
 
-  // Podatek od DOCHODU: przychód minus koszty uzyskania (zakupy, czynsz, księgowa, legalne pensje)
+  // Podatek od DOCHODU: przychód minus koszty uzyskania (zakupy, czynsz, księgowa, legalne pensje, scouci i analitycy)
   // Pracownicy bez umowy nie tworzą tarczy podatkowej
   const deductibleCosts = Math.max(0, f.wydatki.zakupy) + rent + accountantCost + legalWages;
   const taxableIncome = Math.max(0, quarterlyRevenue - deductibleCosts);
   const taxRate = getTaxRate(state);
   const taxes = Math.max(0, Math.round(taxableIncome * taxRate));
 
-  // Raty zaciągniętych kredytów pozostają nominalne (inflacja realnie zmniejsza stare długi)
   let loanPayments = 0;
   for (const loan of c.loans) {
     if (loan.remaining <= 0) continue;
@@ -294,14 +299,12 @@ export function tickEconomy(state: GameState): GameState {
 
   c.reputation.opiniaSkarbowa = Math.max(0, Math.min(100, c.reputation.opiniaSkarbowa + skarbowkaDelta));
 
-  // Dopisujemy koszty cykliczne do bieżącego kwartału
   f.wydatki.pracownicy += wages;
   f.wydatki.czynsz += rent;
   f.wydatki.podatki += taxes;
   f.wydatki.splacaneKredyty += loanPayments;
   f.wydatki.inne += accountantCost;
 
-  // Na stanKonta nakładamy wyłącznie koszty cykliczne z tego ticku
   const periodicOutflow = wages + rent + taxes + loanPayments + accountantCost;
   f.stanKonta = Math.round(f.stanKonta - periodicOutflow);
 
@@ -352,7 +355,7 @@ export function tickEconomy(state: GameState): GameState {
   else if (diff < 0) state.profitabilityTrend = 'down1';
   else state.profitabilityTrend = 'neutral';
 
-  // --- Makroekonomia (bezrobocie, rozwój, inflacja) ---
+  // --- Makroekonomia (bezrobocie, rozwój, inflacja + szoki globalne) ---
   const macroRng = makeRng(state.seed, state.turn + 555);
   state.macroStats.unemployment = Math.max(
     0,
@@ -364,14 +367,17 @@ export function tickEconomy(state: GameState): GameState {
   );
 
   const currentInflation = getInflationRate(state);
-  const targetInflation = getTargetInflationForYear(state.year);
+  const targetInflation = Math.max(
+    0.5,
+    getTargetInflationForYear(state.year) + worldMods.inflationTargetDelta
+  );
   const pull = (targetInflation - currentInflation) * 0.35;
   const noise = (macroRng.next() - 0.5) * 4;
   const devNudge =
     state.macroStats.development > 65 ? -0.3 : state.macroStats.development < 30 ? 0.4 : 0;
 
   const nextInflation = Math.round(
-    Math.max(0.5, Math.min(55, currentInflation + pull + noise + devNudge)) * 10
+    Math.max(0.5, Math.min(90, currentInflation + pull + noise + devNudge)) * 10
   ) / 10;
 
   const quarterlyFactor = Math.pow(1 + nextInflation / 100, 0.25);
@@ -380,7 +386,6 @@ export function tickEconomy(state: GameState): GameState {
   state.macroStats.inflationRate = nextInflation;
   state.macroStats.priceIndex = nextPriceIndex;
 
-  // Bezpiecznik: gdyby event denominacji nie wylosował się w 1995 r., przełączamy automatycznie od 1996
   if (state.year >= 1996 && !state.denominated) {
     state.denominated = true;
   }

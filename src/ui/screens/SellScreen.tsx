@@ -28,6 +28,7 @@ import type {
   TradeBuyer,
   TradeSpecialCategory,
   EmployeeSwapMode,
+  SellFraudMethod,
 } from '../../engine/types';
 
 const INSTALLMENT_OPTIONS: InstallmentOption[] = [1, 2, 6, 12, 24];
@@ -47,6 +48,29 @@ const SPECIAL_BADGES: Record<TradeSpecialCategory, { label: string; className: s
     className: 'bg-purple-100 text-purple-900 border-purple-300',
   },
 };
+
+interface DirectSaleDraft {
+  buyer: TradeBuyer;
+  resId: string;
+  productName: string;
+  specialCategory: TradeSpecialCategory | null;
+  maxAmount: number;
+  unitPrice: number;
+  isPriceRevealed: boolean;
+  amount: number;
+  installments: InstallmentOption;
+}
+
+interface FraudDraft {
+  buyer: TradeBuyer;
+  resId: string;
+  productName: string;
+  warehouseStock: number;
+  maxAmount: number;
+  unitPrice: number;
+  amount: number;
+  method: SellFraudMethod;
+}
 
 interface ActiveNegotiationDraft {
   buyer: TradeBuyer;
@@ -70,22 +94,23 @@ export function SellScreen() {
     state,
     askBuyerPrice,
     sellGoods,
-    attemptSellFraud,
+    startSellFraud,
     startNegotiation,
     startAuction,
     resolveComplaint,
   } = useGameStore();
 
   const [selectedResId, setSelectedResId] = useState<string | null>(null);
-  const [installmentsMap, setInstallmentsMap] = useState<Record<string, InstallmentOption>>({});
-  const [amountMap, setAmountMap] = useState<Record<string, number>>({});
+  const [directDraft, setDirectDraft] = useState<DirectSaleDraft | null>(null);
+  const [fraudDraft, setFraudDraft] = useState<FraudDraft | null>(null);
   const [negDraft, setNegDraft] = useState<ActiveNegotiationDraft | null>(null);
   const [auctionQty, setAuctionQty] = useState<number>(1);
   const [auctionReserve, setAuctionReserve] = useState<number>(0);
 
   useEffect(() => {
     setSelectedResId(null);
-    setAmountMap({});
+    setDirectDraft(null);
+    setFraudDraft(null);
     setNegDraft(null);
   }, [state?.turn]);
 
@@ -125,8 +150,11 @@ export function SellScreen() {
     state.company.employees.zlecenie +
     state.company.employees.uop;
 
-  const allNonRawEntries = Object.entries(state.company.resources || {}).filter(
-    ([resId, amount]) => !resId.startsWith('raw_') && (amount as number) > 0
+const allNonRawEntries = Object.entries(state.company.resources || {}).filter(
+    ([resId, amount]) =>
+      !resId.startsWith('raw_') &&
+      !resId.startsWith('ing__') &&
+      (amount as number) > 0
   );
 
   const blockedProducedCount = canSelfSellProduction
@@ -182,18 +210,6 @@ export function SellScreen() {
     a => a.status === 'pending' || a.status === 'won'
   );
 
-  const getInst = (key: string): InstallmentOption => installmentsMap[key] ?? 1;
-  const setInst = (key: string, val: InstallmentOption) =>
-    setInstallmentsMap(prev => ({ ...prev, [key]: val }));
-
-  const getSelectedAmount = (key: string, maxAvailable: number): number => {
-    if (maxAvailable <= 0) return 0;
-    const raw = amountMap[key] ?? 1;
-    return Math.max(1, Math.min(maxAvailable, raw));
-  };
-  const setSelectedAmount = (key: string, val: number) =>
-    setAmountMap(prev => ({ ...prev, [key]: val }));
-
   const openItemDetail = (resId: string, itemAmt: number, marketUnitPrice: number) => {
     setSelectedResId(resId);
     setAuctionQty(Math.min(itemAmt, Math.max(1, Math.min(10, itemAmt))));
@@ -201,7 +217,385 @@ export function SellScreen() {
   };
 
   // =========================================================================
-  // MODAL NEGOCJACJI
+  // MODAL 1: SPRZEDAŻ BEZPOŚREDNIA
+  // =========================================================================
+  const renderDirectSaleModal = () => {
+    if (!directDraft) return null;
+
+    const unitWithInst = calculateInstallmentPrice(directDraft.unitPrice, directDraft.installments);
+    const totalWithInst = calculateInstallmentPrice(
+      Math.round(directDraft.unitPrice * directDraft.amount),
+      directDraft.installments
+    );
+    const unitRange = directDraft.isPriceRevealed
+      ? { min: unitWithInst, max: unitWithInst, spreadPercent: 0 }
+      : getRevenueRange(unitWithInst, accuracy, seniorAnalysts);
+    const totalRange = directDraft.isPriceRevealed
+      ? { min: totalWithInst, max: totalWithInst, spreadPercent: 0 }
+      : getRevenueRange(totalWithInst, accuracy, seniorAnalysts);
+
+    const presets = Array.from(
+      new Set([1, 10, 50, directDraft.maxAmount].filter(n => n >= 1 && n <= directDraft.maxAmount))
+    ).sort((a, b) => a - b);
+
+    return (
+      <div className="fixed inset-0 z-50 bg-black/60 flex items-center justify-center p-4 overflow-y-auto">
+        <div className="bg-white rounded-xl shadow-xl border border-stone-300 max-w-lg w-full p-5 my-8 space-y-4 text-xs">
+          <div className="flex justify-between items-start gap-3 border-b border-stone-200 pb-3">
+            <div>
+              <h2 className="text-lg font-bold text-stone-900">
+                💰 Sprzedaż bezpośrednia: {directDraft.buyer.name}
+              </h2>
+              <p className="text-xs text-stone-600">
+                Towar: <strong>{directDraft.productName}</strong> · Rozliczenie pojawi się w podsumowaniu kolejnego kwartału.
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={() => setDirectDraft(null)}
+              className="px-2.5 py-1 rounded border border-stone-300 hover:bg-stone-100 font-bold"
+            >
+              ✕
+            </button>
+          </div>
+
+          {/* Liczba sztuk */}
+          <div>
+            <label className="block text-[10px] uppercase font-bold text-stone-500 mb-1">
+              Liczba sztuk (maks. {directDraft.maxAmount})
+            </label>
+            <input
+              type="number"
+              min={1}
+              max={directDraft.maxAmount}
+              value={directDraft.amount}
+              onChange={e =>
+                setDirectDraft(d =>
+                  d
+                    ? { ...d, amount: Math.max(1, Math.min(d.maxAmount, Number(e.target.value) || 1)) }
+                    : null
+                )
+              }
+              className="w-full border rounded-lg p-2 font-mono font-bold text-sm"
+            />
+            {presets.length > 1 && (
+              <div className="flex gap-1 mt-1.5">
+                {presets.map(n => (
+                  <button
+                    key={n}
+                    type="button"
+                    onClick={() => setDirectDraft(d => (d ? { ...d, amount: n } : null))}
+                    className={`flex-1 py-1 rounded border text-[10px] font-semibold ${
+                      directDraft.amount === n
+                        ? 'bg-stone-900 text-white border-stone-900'
+                        : 'bg-stone-50 text-stone-700 border-stone-300 hover:bg-stone-100'
+                    }`}
+                  >
+                    {n === directDraft.maxAmount && n > 1 && n !== 10 && n !== 50 ? `Maks. (${n})` : `${n}x`}
+                  </button>
+                ))}
+              </div>
+            )}
+          </div>
+
+          {/* Warunki płatności (raty) */}
+          <div className="bg-stone-50 border border-stone-200 rounded-lg p-3 space-y-2">
+            <div className="font-bold text-stone-800">Warunki płatności (liczba rat)</div>
+            <div className="grid grid-cols-5 gap-1">
+              {INSTALLMENT_OPTIONS.map(inst => (
+                <button
+                  key={inst}
+                  type="button"
+                  onClick={() => setDirectDraft(d => (d ? { ...d, installments: inst } : null))}
+                  className={`py-1.5 rounded border text-[10px] font-semibold ${
+                    directDraft.installments === inst
+                      ? 'bg-stone-900 text-white border-stone-900'
+                      : 'bg-white text-stone-700 border-stone-300 hover:bg-stone-100'
+                  }`}
+                >
+                  {inst === 1 ? '1 (Od razu)' : `${inst}r.`}
+                </button>
+              ))}
+            </div>
+            <p className="text-[11px] text-stone-500">
+              Rozłożenie na raty podnosi wartość kontraktu (+5% do +20%), ale wpływy są rozłożone w czasie.
+            </p>
+          </div>
+
+          {/* Podsumowanie wyceny */}
+          <div className="rounded-lg border border-emerald-300 bg-emerald-50 p-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+            <div>
+              <div className="text-[10px] uppercase font-bold text-emerald-900">
+                {directDraft.isPriceRevealed ? '✓ Uzgodniona wartość' : 'Orientacyjny przychód'}
+              </div>
+              <div className="font-mono font-bold text-base text-emerald-950">
+                {directDraft.isPriceRevealed
+                  ? formatMoney(totalWithInst, state)
+                  : formatMoneyRange(totalRange.min, totalRange.max, state)}
+              </div>
+              <div className="text-[11px] text-emerald-800">
+                Za 1 szt.:{' '}
+                <strong className="font-mono">
+                  {directDraft.isPriceRevealed
+                    ? formatMoney(unitWithInst, state)
+                    : formatMoneyRange(unitRange.min, unitRange.max, state)}
+                </strong>
+              </div>
+            </div>
+
+            <div className="flex gap-2 shrink-0">
+              <button
+                type="button"
+                onClick={() => setDirectDraft(null)}
+                className="px-3 py-2 rounded-lg border border-stone-300 bg-white text-stone-800 font-semibold hover:bg-stone-100"
+              >
+                Anuluj
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  sellGoods(
+                    directDraft.buyer,
+                    directDraft.resId,
+                    directDraft.amount,
+                    directDraft.unitPrice,
+                    directDraft.installments,
+                    directDraft.productName,
+                    directDraft.specialCategory
+                  );
+                  setDirectDraft(null);
+                }}
+                className="px-4 py-2 rounded-lg bg-green-700 hover:bg-green-800 text-white font-bold"
+              >
+                💰 Potwierdź sprzedaż
+              </button>
+            </div>
+          </div>
+        </div>
+      </div>
+    );
+  };
+
+  // =========================================================================
+  // MODAL 2: OSZUSTWO PRZY SPRZEDAŻY
+  // =========================================================================
+  const renderFraudModal = () => {
+    if (!fraudDraft) return null;
+
+    const loot = Math.max(10, Math.round(fraudDraft.unitPrice * fraudDraft.amount));
+    const presets = Array.from(
+      new Set([1, 10, 50, fraudDraft.maxAmount].filter(n => n >= 1 && n <= fraudDraft.maxAmount))
+    ).sort((a, b) => a - b);
+
+    return (
+      <div className="fixed inset-0 z-50 bg-black/60 flex items-center justify-center p-4 overflow-y-auto">
+        <div className="bg-white rounded-xl shadow-xl border-2 border-red-400 max-w-lg w-full p-5 my-8 space-y-4 text-xs">
+          <div className="flex justify-between items-start gap-3 border-b border-red-200 pb-3">
+            <div>
+              <h2 className="text-lg font-bold text-red-900">
+                🚨 OSZUSTWO: {fraudDraft.buyer.name}
+              </h2>
+              <p className="text-xs text-stone-600">
+                Pobierasz zapłatę za <strong>{fraudDraft.productName}</strong> z góry bez wysyłania towaru z magazynu (stan na magazynie: {fraudDraft.warehouseStock} szt.). Reakcja kontrahenta pojawi się w kolejnej turze.
+              </p>
+            </div>
+<button
+              type="button"
+              onClick={() => setFraudDraft(d => (d ? { ...d, method: 'nothing' } : null))}
+              className={`w-full text-left p-3 rounded-lg border-2 transition ${
+                fraudDraft.method === 'nothing'
+                  ? 'border-red-600 bg-red-50'
+                  : 'border-stone-200 bg-white hover:bg-stone-50'
+              }`}
+            >
+              <div className="font-bold text-stone-900">📭 Nic nie wysyłaj</div>
+              <div className="text-[11px] text-stone-600 mt-0.5">
+                Bierzesz kasę i nic nie pakujesz. Jeśli kontrahent się zorientuje, będziesz musiał się tłumaczyć w Skrzynce.
+              </div>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setFraudDraft(d => (d ? { ...d, method: 'newspapers' } : null))}
+              className={`w-full text-left p-3 rounded-lg border-2 transition ${
+                fraudDraft.method === 'newspapers'
+                  ? 'border-red-600 bg-red-50'
+                  : 'border-stone-200 bg-white hover:bg-stone-50'
+              }`}
+            >
+              <div className="font-bold text-stone-900">📰 Wyślij paczkę z pociętymi gazetami</div>
+              <div className="text-[11px] text-stone-600 mt-0.5">
+                Karton wypchany makulaturą. Jeśli sprawa wyjdzie na jaw, czeka Cię gorąca korespondencja z innymi wymówkami.
+              </div>
+            </button>
+
+            {state.ceo.inMafia && (
+              <button
+                type="button"
+                onClick={() => setFraudDraft(d => (d ? { ...d, method: 'horse_head' } : null))}
+                className={`w-full text-left p-3 rounded-lg border-2 transition ${
+                  fraudDraft.method === 'horse_head'
+                    ? 'border-red-700 bg-red-100/70'
+                    : 'border-amber-300 bg-amber-50/40 hover:bg-amber-50'
+                }`}
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <span className="font-bold text-stone-900">🐴 Wyślij głowę konia</span>
+                  <span className="text-[10px] bg-red-700 text-white px-1.5 py-0.5 rounded font-bold uppercase">
+                    Tylko Mafia
+                  </span>
+                </div>
+                <div className="text-[11px] text-stone-600 mt-0.5">
+                  Propozycja nie do zakwestionowania — może uciszyć kontrahenta od razu, ale niesie ryzyko głośnego skandalu.
+                </div>
+              </button>
+            )}
+          </div>
+
+          {/* Liczba sztuk na lewej fakturze */}
+          <div>
+            <label className="block text-[10px] uppercase font-bold text-stone-500 mb-1">
+              Deklarowana liczba sztuk (maks. {fraudDraft.maxAmount})
+            </label>
+            <input
+              type="number"
+              min={1}
+              max={fraudDraft.maxAmount}
+              value={fraudDraft.amount}
+              onChange={e =>
+                setFraudDraft(d =>
+                  d
+                    ? { ...d, amount: Math.max(1, Math.min(d.maxAmount, Number(e.target.value) || 1)) }
+                    : null
+                )
+              }
+              className="w-full border rounded-lg p-2 font-mono font-bold text-sm"
+            />
+            {presets.length > 1 && (
+              <div className="flex gap-1 mt-1.5">
+                {presets.map(n => (
+                  <button
+                    key={n}
+                    type="button"
+                    onClick={() => setFraudDraft(d => (d ? { ...d, amount: n } : null))}
+                    className={`flex-1 py-1 rounded border text-[10px] font-semibold ${
+                      fraudDraft.amount === n
+                        ? 'bg-red-700 text-white border-red-700'
+                        : 'bg-stone-50 text-stone-700 border-stone-300 hover:bg-stone-100'
+                    }`}
+                  >
+                    {n === fraudDraft.maxAmount && n > 1 && n !== 10 && n !== 50 ? `Maks. (${n})` : `${n}x`}
+                  </button>
+                ))}
+              </div>
+            )}
+          </div>
+
+          {/* Wybór metody oszustwa */}
+          <div className="space-y-2">
+            <div className="font-bold text-stone-800 uppercase text-[10px]">Wybierz sposób:</div>
+
+            <button
+              type="button"
+              onClick={() => setFraudDraft(d => (d ? { ...d, method: 'nothing' } : null))}
+              className={`w-full text-left p-3 rounded-lg border-2 transition ${
+                fraudDraft.method === 'nothing'
+                  ? 'border-red-600 bg-red-50'
+                  : 'border-stone-200 bg-white hover:bg-stone-50'
+              }`}
+            >
+              <div className="font-bold text-stone-900">📭 Nic nie wysyłaj</div>
+              <div className="text-[11px] text-stone-600 mt-0.5">
+                Bierzesz kasę i nic nie pakujesz. 15% szans, że kontrahent nie ogarnie i oleje; 85% szans, że w kolejnej turze zapyta o paczkę w Skrzynce.
+              </div>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setFraudDraft(d => (d ? { ...d, method: 'newspapers' } : null))}
+              className={`w-full text-left p-3 rounded-lg border-2 transition ${
+                fraudDraft.method === 'newspapers'
+                  ? 'border-red-600 bg-red-50'
+                  : 'border-stone-200 bg-white hover:bg-stone-50'
+              }`}
+            >
+              <div className="font-bold text-stone-900">📰 Wyślij paczkę z pociętymi gazetami</div>
+              <div className="text-[11px] text-stone-600 mt-0.5">
+                Karton wypchany makulaturą. 20% szans, że kontrahent nie zauważy i oleje; 80% szans na gorącą wiadomość w Skrzynce z innymi wymówkami.
+              </div>
+            </button>
+
+            {state.ceo.inMafia && (
+              <button
+                type="button"
+                onClick={() => setFraudDraft(d => (d ? { ...d, method: 'horse_head' } : null))}
+                className={`w-full text-left p-3 rounded-lg border-2 transition ${
+                  fraudDraft.method === 'horse_head'
+                    ? 'border-red-700 bg-red-100/70'
+                    : 'border-amber-300 bg-amber-50/40 hover:bg-amber-50'
+                }`}
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <span className="font-bold text-stone-900">🐴 Wyślij głowę konia</span>
+                  <span className="text-[10px] bg-red-700 text-white px-1.5 py-0.5 rounded font-bold uppercase">
+                    Tylko Mafia
+                  </span>
+                </div>
+                <div className="text-[11px] text-stone-600 mt-0.5">
+                  Propozycja nie do zakwestionowania. 80% szans, że przerażony kontrahent natychmiast odpuści (+3 mafia), 20% ryzyka głośnego skandalu.
+                </div>
+              </button>
+            )}
+          </div>
+
+          {/* Podsumowanie i potwierdzenie */}
+          <div className="rounded-lg border border-red-300 bg-red-50 p-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+            <div>
+              <div className="text-[10px] uppercase font-bold text-red-900">
+                Pobrana gotówka (szara strefa)
+              </div>
+              <div className="font-mono font-bold text-base text-red-950">
+                +{formatMoney(loot, state)}
+              </div>
+              <div className="text-[11px] text-red-800">
+                Tej decyzji nie można cofnąć (Undo).
+              </div>
+            </div>
+
+            <div className="flex gap-2 shrink-0">
+              <button
+                type="button"
+                onClick={() => setFraudDraft(null)}
+                className="px-3 py-2 rounded-lg border border-stone-300 bg-white text-stone-800 font-semibold hover:bg-stone-100"
+              >
+                Anuluj
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  startSellFraud(
+                    fraudDraft.buyer,
+                    fraudDraft.resId,
+                    fraudDraft.amount,
+                    fraudDraft.unitPrice,
+                    fraudDraft.productName,
+                    fraudDraft.method
+                  );
+                  setFraudDraft(null);
+                }}
+                className="px-4 py-2 rounded-lg bg-red-600 hover:bg-red-700 text-white font-bold uppercase"
+              >
+                🚨 Wykonaj
+              </button>
+            </div>
+          </div>
+        </div>
+      </div>
+    );
+  };
+
+  // =========================================================================
+  // MODAL 3: NEGOCJACJE
   // =========================================================================
   const renderNegotiationModal = () => {
     if (!negDraft) return null;
@@ -254,7 +648,6 @@ export function SellScreen() {
             </button>
           </div>
 
-          {/* Ilość i cena za sztukę */}
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
             <div>
               <label className="block text-[10px] uppercase font-bold text-stone-500 mb-1">
@@ -308,7 +701,6 @@ export function SellScreen() {
             </div>
           </div>
 
-          {/* Raty (część lub całość) */}
           <div className="bg-stone-50 border border-stone-200 rounded-lg p-3 space-y-2">
             <div className="font-bold text-stone-800">Spłata w ratach (część lub całość)</div>
             <div className="grid grid-cols-5 gap-1">
@@ -357,7 +749,6 @@ export function SellScreen() {
             )}
           </div>
 
-          {/* Barter, pracownicy, udziały, przedmioty */}
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
             <label className="flex items-start gap-2 bg-stone-50 border border-stone-200 rounded-lg p-2.5 cursor-pointer">
               <input
@@ -437,7 +828,6 @@ export function SellScreen() {
             </div>
           </div>
 
-          {/* Ocena szansy i podsumowanie */}
           <div className={`rounded-lg border p-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2 ${toneClass}`}>
             <div>
               <div className="font-bold">{fairness.chanceLabel}</div>
@@ -499,6 +889,8 @@ export function SellScreen() {
 
     return (
       <div className="p-4 md:p-6">
+        {renderDirectSaleModal()}
+        {renderFraudModal()}
         {renderNegotiationModal()}
 
         <div className="flex flex-col lg:flex-row justify-between items-start lg:items-center gap-3 mb-5">
@@ -557,7 +949,7 @@ export function SellScreen() {
                 )}
               </div>
               <p className="text-xs text-stone-600">
-                Wybierz kupca poniżej — możesz zapytać o cenę, sprzedać od razu, wysłać negocjacje (nawet do kilku naraz), zaryzykować oszustwo albo wystawić towar na licytację.
+                Wybierz kupca poniżej — możesz zapytać o cenę, sprzedać bezpośrednio, wysłać negocjacje, spróbować oszustwa albo wystawić towar na licytację.
               </p>
             </div>
 
@@ -671,7 +1063,7 @@ export function SellScreen() {
           </div>
         )}
 
-        {/* Karty potencjalnych kupców i ich ofert */}
+        {/* Karty potencjalnych kupców (bez inline ilości i rat) */}
         <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4">
           {buyers.map((buy) => {
             const isCompetitor = buy.id.startsWith('comp_');
@@ -689,30 +1081,15 @@ export function SellScreen() {
             const isPriceRevealed = typeof revealedUnitPrice === 'number';
             const effectiveUnitPrice = isPriceRevealed ? revealedUnitPrice : offeredUnitPrice;
 
-            const offerKey = `${buy.id}_${selectedItem.resId}`;
-            const itemInstallments = getInst(offerKey);
-            const qty = getSelectedAmount(offerKey, Math.max(1, maxForItem));
-
-            const unitWithInst = calculateInstallmentPrice(effectiveUnitPrice, itemInstallments);
             const unitRange = isPriceRevealed
-              ? { min: unitWithInst, max: unitWithInst, spreadPercent: 0 }
-              : getRevenueRange(unitWithInst, accuracy, seniorAnalysts);
-
-            const totalBase = Math.round(effectiveUnitPrice * Math.max(1, qty));
-            const totalWithInst = calculateInstallmentPrice(totalBase, itemInstallments);
-            const totalRange = isPriceRevealed
-              ? { min: totalWithInst, max: totalWithInst, spreadPercent: 0 }
-              : getRevenueRange(totalWithInst, accuracy, seniorAnalysts);
+              ? { min: effectiveUnitPrice, max: effectiveUnitPrice, spreadPercent: 0 }
+              : getRevenueRange(effectiveUnitPrice, accuracy, seniorAnalysts);
 
             const fraudKey = `sell__${buy.id}__${selectedItem.resId}`;
             const fraudStatus = state.fraudAttemptedThisTurn?.[fraudKey];
             const alreadyNegotiating = activeNegotiations.some(
               n => n.buyerId === buy.id && n.resId === selectedItem.resId
             );
-
-            const presetAmounts = Array.from(
-              new Set([1, 10, 50, maxForItem].filter(n => n >= 1 && n <= maxForItem))
-            ).sort((a, b) => a - b);
 
             return (
               <div
@@ -771,7 +1148,7 @@ export function SellScreen() {
                   </div>
                 ) : (
                   <div className="space-y-3">
-                    {/* Oferta cenowa */}
+                    {/* Oferta cenowa za 1 szt. */}
                     <div
                       className={`rounded-lg border p-2.5 ${
                         isPriceRevealed
@@ -791,70 +1168,13 @@ export function SellScreen() {
                       </div>
                       <div className="font-mono font-bold text-sm text-green-800">
                         {isPriceRevealed
-                          ? formatMoney(unitWithInst, state)
+                          ? formatMoney(effectiveUnitPrice, state)
                           : formatMoneyRange(unitRange.min, unitRange.max, state)}
                       </div>
-                      {qty > 1 && (
-                        <div className="text-[11px] text-stone-600 mt-1">
-                          Za {qty} szt.:{' '}
-                          <strong className="font-mono text-stone-900">
-                            {isPriceRevealed
-                              ? formatMoney(totalWithInst, state)
-                              : formatMoneyRange(totalRange.min, totalRange.max, state)}
-                          </strong>
-                        </div>
-                      )}
                     </div>
 
-                    {/* Wybór ilości */}
-                    <div>
-                      <div className="flex justify-between text-[10px] text-stone-500 uppercase font-semibold mb-1">
-                        <span>Liczba sztuk:</span>
-                        <span className="font-mono text-stone-700">Wybrano: {qty} szt.</span>
-                      </div>
-                      <div className="flex flex-wrap gap-1">
-                        {presetAmounts.map((n) => (
-                          <button
-                            key={n}
-                            type="button"
-                            onClick={() => setSelectedAmount(offerKey, n)}
-                            className={`flex-1 min-w-[44px] py-1 rounded text-[11px] font-semibold border transition ${
-                              qty === n
-                                ? 'bg-stone-900 text-white border-stone-900'
-                                : 'bg-white text-stone-700 border-stone-300 hover:bg-stone-100'
-                            }`}
-                          >
-                            {n === maxForItem && n > 1 && n !== 10 && n !== 50 ? `Maks. (${n})` : `${n}x`}
-                          </button>
-                        ))}
-                      </div>
-                    </div>
-
-                    {/* Wybór rat */}
-                    <div>
-                      <div className="text-[10px] text-stone-500 uppercase font-semibold mb-1">
-                        Warunki płatności (sprzedaż bezpośrednia):
-                      </div>
-                      <div className="grid grid-cols-5 gap-1">
-                        {INSTALLMENT_OPTIONS.map((inst) => (
-                          <button
-                            key={inst}
-                            type="button"
-                            onClick={() => setInst(offerKey, inst)}
-                            className={`py-1 rounded text-[10px] font-semibold border transition ${
-                              itemInstallments === inst
-                                ? 'bg-stone-900 text-white border-stone-900'
-                                : 'bg-white text-stone-700 border-stone-300 hover:bg-stone-100'
-                            }`}
-                          >
-                            {inst === 1 ? '1x' : `${inst}r.`}
-                          </button>
-                        ))}
-                      </div>
-                    </div>
-
-                    {/* 4 opcje akcji dla oferty */}
-                    <div className="space-y-1.5 pt-1">
+                    {/* 4 czyste akcje */}
+                    <div className="space-y-1.5">
                       <button
                         type="button"
                         onClick={() => askBuyerPrice(buy, selectedItem.resId, offeredUnitPrice)}
@@ -869,20 +1189,22 @@ export function SellScreen() {
                       <button
                         type="button"
                         onClick={() =>
-                          sellGoods(
-                            buy,
-                            selectedItem.resId,
-                            qty,
-                            effectiveUnitPrice,
-                            itemInstallments,
-                            selectedItem.itemTitle,
-                            selectedItem.specialCategory
-                          )
+                          setDirectDraft({
+                            buyer: buy,
+                            resId: selectedItem.resId,
+                            productName: selectedItem.itemTitle,
+                            specialCategory: selectedItem.specialCategory,
+                            maxAmount: maxForItem,
+                            unitPrice: effectiveUnitPrice,
+                            isPriceRevealed,
+                            amount: Math.min(maxForItem, 1),
+                            installments: 1,
+                          })
                         }
-                        disabled={qty < 1 || maxForItem < 1}
+                        disabled={maxForItem < 1}
                         className="w-full py-2 px-3 rounded-lg bg-green-700 hover:bg-green-800 text-white font-bold transition disabled:opacity-40"
                       >
-                        💰 Sprzedaż bezpośrednia ({qty} szt.)
+                        💰 Sprzedaż bezpośrednia
                       </button>
 
                       {alreadyNegotiating ? (
@@ -900,7 +1222,7 @@ export function SellScreen() {
                               specialCategory: selectedItem.specialCategory,
                               maxAmount: selectedItem.amt,
                               baselineUnitPrice: effectiveUnitPrice,
-                              amount: Math.min(selectedItem.amt, Math.max(1, qty)),
+                              amount: Math.min(selectedItem.amt, Math.max(1, Math.min(10, selectedItem.amt))),
                               unitPrice: Math.max(1, Math.round(effectiveUnitPrice * 1.15)),
                               installmentShare: 0,
                               installments: 1,
@@ -917,34 +1239,28 @@ export function SellScreen() {
                       )}
 
                       {fraudStatus ? (
-                        <div
-                          className={`text-center py-1.5 px-2 rounded-lg border text-[11px] font-bold ${
-                            fraudStatus === 'success'
-                              ? 'bg-amber-50 border-amber-300 text-amber-900'
-                              : 'bg-red-50 border-red-300 text-red-800'
-                          }`}
-                        >
-                          {fraudStatus === 'success'
-                            ? '🎭 Oszustwo udane w tej turze'
-                            : '🚨 Wpadka przy oszustwie w tej turze'}
+                        <div className="text-center py-1.5 px-2 rounded-lg border border-amber-300 bg-amber-50 text-amber-950 text-[11px] font-bold">
+                          🎭 Oszustwo wysłane (reakcja w nast. turze)
                         </div>
                       ) : (
                         <button
                           type="button"
                           onClick={() =>
-                            attemptSellFraud(
-                              buy,
-                              selectedItem.resId,
-                              qty,
-                              effectiveUnitPrice,
-                              selectedItem.itemTitle
-                            )
+                            setFraudDraft({
+                              buyer: buy,
+                              resId: selectedItem.resId,
+                              productName: selectedItem.itemTitle,
+                              warehouseStock: selectedItem.amt,
+                              maxAmount: remainingSell,
+                              unitPrice: effectiveUnitPrice,
+                              amount: Math.min(remainingSell, Math.max(1, Math.min(selectedItem.amt, 10))),
+                              method: 'nothing',
+                            })
                           }
-                          disabled={qty < 1 || remainingSell < qty}
-                          title="Wyślij pustą paczkę i spróbuj zgarnąć pieniądze bez utraty towaru. Wpadka mocno zbija reputację."
+                          disabled={remainingSell < 1}
                           className="w-full py-2 px-3 rounded-lg bg-red-600 hover:bg-red-700 text-white font-bold uppercase tracking-wide transition disabled:opacity-40"
                         >
-                          🚨 OSZUSTWO ({qty} szt.)
+                          🚨 OSZUSTWO
                         </button>
                       )}
                     </div>

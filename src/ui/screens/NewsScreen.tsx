@@ -1,6 +1,7 @@
 import { useState, useEffect } from 'react';
 import { useGameStore } from '../../store/gameStore';
 import { formatMoney } from '../../engine/currency';
+import { FRAUD_EXCUSE_OPTIONS } from '../../engine/fraud';
 import type { NewsCategory, NewsItem } from '../../engine/types';
 
 const CATEGORY_COLORS: Record<NewsCategory, string> = {
@@ -19,18 +20,16 @@ const CATEGORY_LABELS: Record<NewsCategory, string> = {
   custom: 'Wiadomość',
 };
 
-/**
- * Rozdziela korespondencję firmową (Skrzynka odbiorcza) od prasy (Prasa / Newsy).
- */
 export function isCompanyInboxItem(item: NewsItem): boolean {
   if (item.choices && item.choices.length > 0) return true;
-  if (item.negotiationId || item.auctionId) return true;
+  if (item.negotiationId || item.auctionId || item.fraudCaseId) return true;
   if (item.category === 'custom') return true;
   if (
     item.id.startsWith('quarterly_summary_') ||
     item.id.startsWith('complaint_notice_') ||
     item.id.startsWith('negotiation_') ||
     item.id.startsWith('auction_') ||
+    item.id.startsWith('fraud_') ||
     item.id.startsWith('sales_report_') ||
     item.id.startsWith('services_report_') ||
     item.id.startsWith('hires_joined_') ||
@@ -44,7 +43,7 @@ export function isCompanyInboxItem(item: NewsItem): boolean {
 function itemNeedsDecision(item: NewsItem): boolean {
   if (item.resolved) return false;
   if (item.choices && item.choices.length > 0) return true;
-  if (item.negotiationId || item.auctionId) return true;
+  if (item.negotiationId || item.auctionId || item.fraudCaseId) return true;
   return false;
 }
 
@@ -55,6 +54,8 @@ export function NewsScreen() {
     resolveNewsChoice,
     respondToNegotiation,
     respondToAuction,
+    respondToFraudExcuse,
+    respondToFraudFollowup,
   } = useGameStore();
   const [selectedId, setSelectedId] = useState<string | null>(null);
 
@@ -78,6 +79,10 @@ export function NewsScreen() {
     ? (state.pendingAuctions ?? []).find(a => a.id === selected.auctionId) ?? null
     : null;
 
+  const selectedFraud = selected?.fraudCaseId
+    ? (state.pendingSellFrauds ?? []).find(f => f.id === selected.fraudCaseId) ?? null
+    : null;
+
   const totalWorkers =
     state.company.employees.bezUmowy +
     state.company.employees.zlecenie +
@@ -89,7 +94,7 @@ export function NewsScreen() {
         <div>
           <h1 className="text-2xl font-bold mb-1">✉ Skrzynka odbiorcza</h1>
           <p className="text-sm text-stone-600">
-            Podsumowania kwartału, reklamacje, odpowiedzi z negocjacji i licytacji oraz pilne sprawy firmowe.
+            Podsumowania kwartału, reklamacje, odpowiedzi z negocjacji, licytacji oraz sprawy sporne z kontrahentami.
           </p>
         </div>
         <span className="text-xs font-semibold bg-stone-200 text-stone-800 px-3 py-1 rounded-full self-start sm:self-auto">
@@ -186,6 +191,84 @@ export function NewsScreen() {
                     </div>
                   </div>
                 )}
+
+                {/* Decyzje dla OSZUSTWA: etap 1 (wybór wymówki) */}
+                {selectedFraud && !selected.resolved && selectedFraud.status === 'awaiting_excuse' && (() => {
+                  const options =
+                    selectedFraud.method === 'newspapers'
+                      ? FRAUD_EXCUSE_OPTIONS.newspapers
+                      : FRAUD_EXCUSE_OPTIONS.nothing;
+
+                  return (
+                    <div className="mt-6 border-t border-stone-200 pt-4 space-y-2.5">
+                      <div className="text-xs uppercase tracking-wide text-stone-500">
+                        Wybierz odpowiedź dla kontrahenta ({selectedFraud.buyerName})
+                      </div>
+                      <div className="flex flex-col gap-2">
+                        {options.map(opt => (
+                          <button
+                            key={opt.id}
+                            type="button"
+                            onClick={() => respondToFraudExcuse(selectedFraud.id, opt.id)}
+                            className="text-left border-2 border-stone-200 rounded-lg p-3 hover:border-stone-900 hover:bg-stone-50 transition"
+                          >
+                            <div className="font-semibold text-stone-900">{opt.label}</div>
+                            <div className="text-xs text-stone-600 mt-0.5">{opt.hint}</div>
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                  );
+                })()}
+
+                {/* Decyzje dla OSZUSTWA: etap 2 (wariant neutralny — wyślij towar albo olej) */}
+                {selectedFraud && !selected.resolved && selectedFraud.status === 'awaiting_followup' && (() => {
+                  const stockNow = state.company.resources[selectedFraud.resId] || 0;
+                  const hasStock = stockNow >= selectedFraud.amount;
+
+                  return (
+                    <div className="mt-6 border-t border-stone-200 pt-4 space-y-2.5">
+                      <div className="text-xs uppercase tracking-wide text-stone-500">
+                        Druga szansa — zdecyduj (w magazynie: {stockNow} / {selectedFraud.amount} szt.)
+                      </div>
+
+                      {!hasStock && (
+                        <div className="text-xs text-amber-900 bg-amber-50 border border-amber-300 rounded p-2.5">
+                          ⚠ Nie masz teraz wystarczającej liczby sztuk „{selectedFraud.productName}” w magazynie, aby dosłać paczkę. Możesz dokupić towar albo olać sprawę.
+                        </div>
+                      )}
+
+                      <div className="flex flex-col gap-2">
+                        <button
+                          type="button"
+                          disabled={!hasStock}
+                          onClick={() => respondToFraudFollowup(selectedFraud.id, 'send_goods')}
+                          className="text-left border-2 border-emerald-500 bg-emerald-50 hover:bg-emerald-100 rounded-lg p-3 transition disabled:opacity-40"
+                        >
+                          <div className="font-bold text-emerald-900">
+                            📦 Wyślij zaległy towar ({selectedFraud.amount} szt. „{selectedFraud.productName}”)
+                          </div>
+                          <div className="text-xs text-emerald-800 mt-0.5">
+                            Towar schodzi z magazynu. Nic się nie stanie lub czeka Cię co najwyżej minimalny spadek reputacji.
+                          </div>
+                        </button>
+
+                        <button
+                          type="button"
+                          onClick={() => respondToFraudFollowup(selectedFraud.id, 'ignore')}
+                          className="text-left border-2 border-red-300 bg-red-50 hover:bg-red-100 rounded-lg p-3 transition"
+                        >
+                          <div className="font-bold text-red-900">
+                            🤷 Olej sprawę (nic nie wysyłaj)
+                          </div>
+                          <div className="text-xs text-red-800 mt-0.5">
+                            Zatrzymujesz towar i pieniądze, ale ryzykujesz znaczny spadek reputacji w branży.
+                          </div>
+                        </button>
+                      </div>
+                    </div>
+                  );
+                })()}
 
                 {/* Decyzje dla odpowiedzi z NEGOCJACJI */}
                 {selectedNeg && !selected.resolved && (selectedNeg.status === 'accepted' || selectedNeg.status === 'counter') && (() => {

@@ -13,6 +13,7 @@ import {
 import activitiesData from '../data/activities.json';
 import partiesData from '../data/parties.json';
 import { generateCompetitors, getCategoryKey, INTERACTIONS_PER_TURN } from './competition';
+import { getStarterProductionResources } from './productionHelper';
 
 export function createInitialState(opts: {
   seed: string;
@@ -98,7 +99,7 @@ export function createInitialState(opts: {
       loans: [],
       lastActivityChangeTurn: -999,
       branches: 0,
-      resources: {},
+      resources: getStarterProductionResources(selectedActivities),
       warehouseCapacity: sizeCfg.warehouseCapacity,
       externalEquity: [],
       parentCompanyId: null,
@@ -147,6 +148,7 @@ export function createInitialState(opts: {
     activeServiceIds: [],
     turnActions: [],
     productionWorkersUsedThisTurn: 0,
+    productionOfferPurchasedThisTurn: {},
     tradeBoughtThisTurn: 0,
     tradeSoldThisTurn: 0,
     tradeOfferPurchasedThisTurn: {},

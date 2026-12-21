@@ -50,9 +50,14 @@ import {
   getOwnedToolIds,
   getProductionTools,
   getProductionIngredients,
+  getProductionIngredientOffers,
   getAvailableProductionWorkers,
   estimateProductionBatch,
+  estimateRecipeBatch,
   estimateStoredProducedItem,
+  makeIngredientResId,
+  makeProducedResId,
+  getStarterProductionResources,
 } from './productionHelper';
 import {
   getRevenueRange,
@@ -72,6 +77,7 @@ import {
 
 const clamp = (x: number) => Math.max(0, Math.min(100, x));
 const MAX_UNDO_STEPS = 15;
+const FRAUD_SUCCESS_CHANCE = 0.15;
 
 const CONTRACT_LABELS: Record<ContractType, string> = {
   bezUmowy: 'bez umowy',
@@ -373,6 +379,23 @@ export function applyChangeActivity(state: GameState, activityOrList: string | s
   const hasServices = selectedActivities.some(id => id.startsWith('usl_') || id.startsWith('gast_'));
   if (!hasServices) {
     s.activeServiceIds = [];
+  }
+
+  const hasProduction = selectedActivities.some(id => id.startsWith('prod_'));
+  const hasAnyIngredients = Object.entries(s.company.resources || {}).some(
+    ([k, v]) => k.startsWith('ing__') && (v as number) > 0
+  );
+  if (hasProduction && !hasAnyIngredients) {
+    const starter = getStarterProductionResources(selectedActivities);
+    const capacity = s.company.warehouseCapacity || COMPANY_SIZE_CONFIG[s.company.size].warehouseCapacity;
+    let currentStock = Object.values(s.company.resources || {}).reduce((a, b) => a + b, 0);
+    for (const [resId, amt] of Object.entries(starter)) {
+      const canAdd = Math.max(0, Math.min(amt, capacity - currentStock));
+      if (canAdd > 0) {
+        s.company.resources[resId] = (s.company.resources[resId] || 0) + canAdd;
+        currentStock += canAdd;
+      }
+    }
   }
 
   const delta = s.company.reputation.branza - oldBranza;
@@ -838,7 +861,6 @@ export function askBuyerPrice(
   s.revealedBuyerPrices[key] = exactUnitPrice;
   s.priceInquiriesUsedThisTurn = (s.priceInquiriesUsedThisTurn ?? 0) + 1;
 
-  // Zapytanie odkrywa informację — nie powinno być cofane przez Undo
   s.undoStack = [];
 
   recordTurnAction(s, {
@@ -943,7 +965,7 @@ export function sellGoods(
 
 /**
  * OSZUSTWO przy sprzedaży: próba wysłania pustej paczki i zgarnięcia pieniędzy bez utraty towaru.
- * Nie podlega cofaniu (Undo), możliwe maks. raz na ofertę w turze.
+ * Stała, ukryta szansa powodzenia: 15%. Nie podlega cofaniu (Undo), możliwe maks. raz na ofertę w turze.
  */
 export function attemptSellFraud(
   state: GameState,
@@ -964,13 +986,7 @@ export function attemptSellFraud(
   if (!s.fraudAttemptedThisTurn) s.fraudAttemptedThisTurn = {};
 
   const rng = makeRng(`${s.seed}:sell-fraud:${buyer.id}:${resId}`, s.turn * 97 + amount * 13);
-  let successChance = buyer.complaints ? 0.28 : 0.42;
-  if (s.ceo.inMafia) successChance += 0.10;
-  if (amount >= 50) successChance -= 0.14;
-  else if (amount >= 10) successChance -= 0.08;
-  successChance = Math.max(0.10, Math.min(0.65, successChance));
-
-  const succeeded = rng.next() < successChance;
+  const succeeded = rng.next() < FRAUD_SUCCESS_CHANCE;
   s.fraudAttemptedThisTurn[fraudKey] = succeeded ? 'success' : 'fail';
   s.tradeSoldThisTurn = (s.tradeSoldThisTurn ?? 0) + amount;
 
@@ -1011,7 +1027,7 @@ export function attemptSellFraud(
 
 /**
  * OSZUSTWO przy kupowaniu: próba wyłudzenia towaru bez zapłaty (lewy weksel / ucieczka z towarem).
- * Nie podlega cofaniu (Undo), możliwe maks. raz na ofertę w turze.
+ * Stała, ukryta szansa powodzenia: 15%. Nie podlega cofaniu (Undo), możliwe maks. raz na ofertę w turze.
  */
 export function attemptBuyFraud(
   state: GameState,
@@ -1037,15 +1053,7 @@ export function attemptBuyFraud(
   if (!s.fraudAttemptedThisTurn) s.fraudAttemptedThisTurn = {};
 
   const rng = makeRng(`${s.seed}:buy-fraud:${offer.offerKey}`, s.turn * 103 + amount * 17);
-  let successChance =
-    supplier.tier === 'slaba' ? 0.44 : supplier.tier === 'wysoka' ? 0.22 : 0.34;
-  if (s.ceo.inMafia) successChance += 0.10;
-  if (offer.specialCategory === 'bialy_kruk') successChance -= 0.10;
-  if (amount >= 50) successChance -= 0.14;
-  else if (amount >= 10) successChance -= 0.08;
-  successChance = Math.max(0.08, Math.min(0.65, successChance));
-
-  const succeeded = rng.next() < successChance;
+  const succeeded = rng.next() < FRAUD_SUCCESS_CHANCE;
   s.fraudAttemptedThisTurn[fraudKey] = succeeded ? 'success' : 'fail';
   s.tradeBoughtThisTurn = (s.tradeBoughtThisTurn ?? 0) + amount;
 
@@ -1172,7 +1180,6 @@ export function resolvePendingSales(state: GameState): {
     }
   }
 
-  // Bonus do reputacji w branży proporcjonalny do realnej wartości udanych transakcji (max +4 / kw.)
   const priceIndex = getPriceIndex(state);
   const realRevenue = totalRevenueThisTurn / priceIndex;
   const turnoverRepGain =
@@ -1253,6 +1260,135 @@ export function buyProductionTool(state: GameState, toolId: string): GameState {
     icon: '🔧',
     category: 'Produkcja',
     text: `Kupiono narzędzie na stałe: ${tool.name} (${formatMoney(tool.effectiveCost, s)}).`,
+    target: 'production',
+  });
+
+  return s;
+}
+
+export function buyProductionIngredient(
+  state: GameState,
+  offerKey: string,
+  amount: number
+): GameState {
+  const safeAmount = Math.floor(amount);
+  if (safeAmount <= 0) return state;
+
+  const offer = getProductionIngredientOffers(state).find(o => o.offerKey === offerKey);
+  if (!offer || !offer.meetsRequirements) return state;
+
+  if (offer.availableStock !== null) {
+    const alreadyBought = state.productionOfferPurchasedThisTurn?.[offerKey] ?? 0;
+    if (alreadyBought + safeAmount > offer.availableStock) return state;
+  }
+
+  const currentStock = Object.values(state.company.resources || {}).reduce((a, b) => a + b, 0);
+  const capacity = state.company.warehouseCapacity || COMPANY_SIZE_CONFIG[state.company.size].warehouseCapacity;
+  if (currentStock + safeAmount > capacity) return state;
+
+  const totalCost = offer.unitCost * safeAmount;
+  if (state.company.finances.stanKonta < totalCost) return state;
+
+  const s = captureUndoSnapshot(state);
+  s.company.finances.stanKonta -= totalCost;
+  s.company.finances.wydatki.zakupy += totalCost;
+
+  const resId = makeIngredientResId(offer.ingredientId, offer.quality);
+  s.company.resources[resId] = (s.company.resources[resId] || 0) + safeAmount;
+
+  if (offer.availableStock !== null) {
+    if (!s.productionOfferPurchasedThisTurn) s.productionOfferPurchasedThisTurn = {};
+    s.productionOfferPurchasedThisTurn[offerKey] =
+      (s.productionOfferPurchasedThisTurn[offerKey] ?? 0) + safeAmount;
+  }
+
+  recordTurnAction(s, {
+    icon: offer.role === 'optional' ? '✨' : '🧱',
+    category: 'Zaopatrzenie',
+    text: `Kupiono ${safeAmount} szt. „${offer.name}” (jakość ${offer.quality}/10) do magazynu za ${formatMoney(totalCost, s)}.`,
+    target: 'production',
+  });
+
+  return s;
+}
+
+export function runRecipeBatch(
+  state: GameState,
+  recipeId: string,
+  toolId: string,
+  workersCount: number,
+  optionalIngredientIds: string[] = [],
+  sellNowAmount = 0
+): GameState {
+  const safeWorkers = Math.floor(workersCount);
+  if (safeWorkers < 1) return state;
+
+  const availableWorkers = getAvailableProductionWorkers(state);
+  if (safeWorkers > availableWorkers) return state;
+
+  const ownedTools = getOwnedToolIds(state);
+  if (!ownedTools.includes(toolId)) return state;
+
+  const estimate = estimateRecipeBatch(state, recipeId, toolId, safeWorkers, optionalIngredientIds);
+  if (!estimate || !estimate.recipe.meetsRequirements || estimate.outputUnits <= 0) return state;
+
+  const clampedSellNow = Math.max(0, Math.min(estimate.outputUnits, Math.floor(sellNowAmount)));
+  const toStore = estimate.outputUnits - clampedSellNow;
+
+  const currentStock = Object.values(state.company.resources || {}).reduce((a, b) => a + b, 0);
+  const capacity = state.company.warehouseCapacity || COMPANY_SIZE_CONFIG[state.company.size].warehouseCapacity;
+  const netStockAfter = currentStock - estimate.totalConsumedStock + toStore;
+  if (netStockAfter > capacity) return state;
+
+  const s = captureUndoSnapshot(state);
+
+  for (const used of [...estimate.consumedMain, ...estimate.consumedOptional]) {
+    s.company.resources[used.resId] = (s.company.resources[used.resId] || 0) - used.amount;
+    if (s.company.resources[used.resId] <= 0) {
+      delete s.company.resources[used.resId];
+    }
+  }
+
+  s.productionWorkersUsedThisTurn = (s.productionWorkersUsedThisTurn ?? 0) + safeWorkers;
+
+  const resId = makeProducedResId(estimate.recipe.id, estimate.quality);
+  if (toStore > 0) {
+    s.company.resources[resId] = (s.company.resources[resId] || 0) + toStore;
+  }
+
+  let saleSummary = '';
+  if (clampedSellNow > 0) {
+    const estimatedRevenue = Math.round(estimate.estimatedUnitPrice * clampedSellNow);
+    const accuracy = s.company.reputation.dokladnoscPrzewidywan ?? 50;
+    const seniorAnalysts = s.company.scouts?.seniorAnalyst ?? 0;
+    const { min, max } = getRevenueRange(estimatedRevenue, accuracy, seniorAnalysts);
+
+    s.pendingSales.push({
+      id: `prod_sale_${s.turn}_${s.pendingSales.length}`,
+      buyerName: 'Zbyt produkcji',
+      resId,
+      productName: estimate.recipe.name,
+      amount: clampedSellNow,
+      estimatedRevenue,
+      minRevenue: min,
+      maxRevenue: max,
+      quality: estimate.quality,
+      hasComplaints: false,
+      installments: 1,
+    });
+
+    saleSummary =
+      toStore > 0
+        ? ` Zbyto ${clampedSellNow} szt. (${formatMoneyRange(min, max, s)}), do magazynu: ${toStore} szt.`
+        : ` Zbyto całość (${formatMoneyRange(min, max, s)}).`;
+  } else {
+    saleSummary = ` Całość (${toStore} szt.) złożono w magazynie.`;
+  }
+
+  recordTurnAction(s, {
+    icon: '⚙️',
+    category: 'Produkcja',
+    text: `Wyprodukowano ${estimate.outputUnits} szt. „${estimate.recipe.name}” (jakość ${estimate.quality}/10, ${safeWorkers} os.).${saleSummary}`,
     target: 'production',
   });
 

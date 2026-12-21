@@ -28,6 +28,7 @@ import { partyLabel } from './ui-labels';
 import { COMPANY_SIZE_CONFIG, BANKRUPT_EMERGENCY_LOAN } from '../engine/constants';
 import { formatMoney } from '../engine/currency';
 import { getInflationRate, getLoanQuarterlyRate, scaleByInflation } from '../engine/economy';
+import { getWorldEventEffectSummary, getWorldModifiers } from '../engine/worldEvents';
 import { ProductionScreen } from './screens/ProductionScreen';
 import { ServicesScreen } from './screens/ServicesScreen';
 import {
@@ -36,7 +37,7 @@ import {
   getCategoryIdsForActivities,
   formatCompanyName,
 } from '../engine/activityHelper';
-import type { TurnActionTarget } from '../engine/types';
+import type { TurnActionTarget, WorldEvent } from '../engine/types';
 import { DEBUG_MINIGAMES, MinigameHost } from './minigames/registry';
 import type { MinigameId } from './minigames/types';
 
@@ -100,6 +101,20 @@ const VIEW_TITLES: Record<ActiveView, string> = {
   stats: 'Makroekonomia',
 };
 
+function getWorldEventPillStyle(ev: WorldEvent, selected: boolean): string {
+  const ring = selected ? ' ring-2 ring-offset-1 ring-stone-900' : '';
+  if (ev.type === 'mega_demand') {
+    return `bg-emerald-100 text-emerald-950 border-emerald-400 hover:bg-emerald-200${ring}`;
+  }
+  if (ev.kind === 'policy') {
+    return `bg-indigo-100 text-indigo-950 border-indigo-400 hover:bg-indigo-200${ring}`;
+  }
+  if (ev.type === 'hyperinflation' || ev.type === 'market_frenzy' || ev.type === 'product_ban') {
+    return `bg-red-100 text-red-950 border-red-400 hover:bg-red-200${ring}`;
+  }
+  return `bg-amber-100 text-amber-950 border-amber-400 hover:bg-amber-200${ring}`;
+}
+
 export function Dashboard() {
   const {
     state,
@@ -121,6 +136,7 @@ export function Dashboard() {
   const [showDebugMinigames, setShowDebugMinigames] = useState(false);
   const [activeMinigame, setActiveMinigame] = useState<MinigameId | null>(null);
   const [turnBarExpanded, setTurnBarExpanded] = useState(false);
+  const [selectedWorldEventId, setSelectedWorldEventId] = useState<string | null>(null);
 
   if (!state) return <div className="p-8">Ładowanie...</div>;
 
@@ -133,10 +149,10 @@ export function Dashboard() {
   if (state.activeChase) return <ChaseScreen />;
 
   if (activeMinigame) {
-  return (
-    <MinigameHost
-      id={activeMinigame}
-      onClose={() => setActiveMinigame(null)}
+    return (
+      <MinigameHost
+        id={activeMinigame}
+        onClose={() => setActiveMinigame(null)}
       />
     );
   }
@@ -162,6 +178,11 @@ export function Dashboard() {
   }
 
   if (state.pendingWarResolution) return <WarVictoryModal />;
+
+  const activeWorldEvents = state.activeWorldEvents ?? [];
+  const selectedWorldEvent =
+    activeWorldEvents.find(e => e.id === selectedWorldEventId) ?? null;
+  const worldMods = getWorldModifiers(state);
 
   const party = partyLabel(state.ceo.currentPartyId);
   const totalWorkers =
@@ -201,7 +222,7 @@ export function Dashboard() {
   const emergencyLoanRatePct = (
     Math.max(
       BANKRUPT_EMERGENCY_LOAN.interestRate,
-      getLoanQuarterlyRate('szara_strefa', getInflationRate(state)) + 0.03
+      getLoanQuarterlyRate('szara_strefa', getInflationRate(state), worldMods.loanRateDelta) + 0.03
     ) * 100
   ).toFixed(1);
 
@@ -502,6 +523,83 @@ export function Dashboard() {
             </button>
           </div>
         </div>
+
+        {/* Pasek aktywnych Zjawisk Globalnych i Ustaw Rządowych */}
+        {activeWorldEvents.length > 0 && (
+          <div className="border-t border-stone-300/60 px-3 py-1.5 bg-black/5">
+            <div className="flex flex-wrap items-center gap-1.5">
+              <span className="text-[10px] font-bold uppercase tracking-wider text-stone-500 mr-1">
+                🌍 Sytuacja:
+              </span>
+              {activeWorldEvents.map(ev => {
+                const isSelected = selectedWorldEvent?.id === ev.id;
+                return (
+                  <button
+                    key={ev.id}
+                    type="button"
+                    onClick={() =>
+                      setSelectedWorldEventId(prev => (prev === ev.id ? null : ev.id))
+                    }
+                    title={getWorldEventEffectSummary(ev)}
+                    className={`text-[11px] font-bold px-2 py-0.5 border transition inline-flex items-center gap-1 ${getWorldEventPillStyle(
+                      ev,
+                      isSelected
+                    )}`}
+                  >
+                    <span>{ev.badge}</span>
+                    <span className="font-mono text-[10px] opacity-80">({ev.turnsLeft} kw.)</span>
+                  </button>
+                );
+              })}
+            </div>
+
+            {selectedWorldEvent && (
+              <div className="mt-2 p-2.5 bg-white border border-stone-300 text-stone-900 text-xs shadow-sm flex flex-col sm:flex-row sm:items-start justify-between gap-2">
+                <div className="space-y-1">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="font-bold text-sm">
+                      {selectedWorldEvent.badge} — {selectedWorldEvent.title}
+                    </span>
+                    <span className="text-[10px] font-mono bg-stone-100 border border-stone-200 px-1.5 py-0.5 text-stone-600">
+                      Pozostało: {selectedWorldEvent.turnsLeft} / {selectedWorldEvent.totalTurns} kw.
+                    </span>
+                  </div>
+                  <p className="text-stone-600">{selectedWorldEvent.description}</p>
+                  <p className="font-semibold text-stone-800">
+                    Wpływ: {getWorldEventEffectSummary(selectedWorldEvent)}
+                  </p>
+                  {activeWorldEvents.length > 1 && (
+                    <div className="pt-1 text-[11px] text-stone-500 font-mono flex flex-wrap gap-3">
+                      <span>Łączny popyt: ×{worldMods.demandMultiplier.toFixed(2)}</span>
+                      {worldMods.taxRateDelta !== 0 && (
+                        <span>
+                          Podatek: {worldMods.taxRateDelta > 0 ? '+' : ''}
+                          {(worldMods.taxRateDelta * 100).toFixed(1)} p.p.
+                        </span>
+                      )}
+                      {worldMods.inflationTargetDelta !== 0 && (
+                        <span>
+                          Cel inflacji: {worldMods.inflationTargetDelta > 0 ? '+' : ''}
+                          {worldMods.inflationTargetDelta} p.p.
+                        </span>
+                      )}
+                      {worldMods.aiAggressionMultiplier !== 1 && (
+                        <span>Agresja AI: ×{worldMods.aiAggressionMultiplier.toFixed(2)}</span>
+                      )}
+                    </div>
+                  )}
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setSelectedWorldEventId(null)}
+                  className="self-end sm:self-start text-xs font-bold px-2 py-0.5 bg-stone-100 hover:bg-stone-200 border border-stone-300 text-stone-700 shrink-0"
+                >
+                  Zamknij ×
+                </button>
+              </div>
+            )}
+          </div>
+        )}
       </header>
 
       {/* MOBILNY DRAWER NAWIGACJI */}
@@ -725,7 +823,6 @@ export function Dashboard() {
                       ))}
                     </ul>
                   )}
-
                 </div>
               )}
             </div>
@@ -784,7 +881,6 @@ export function Dashboard() {
                       inMafia={state.ceo.inMafia}
                       inventory={state.company.inventory}
                     />
-                 
                   </div>
 
                   {/* Prawa kolumna */}

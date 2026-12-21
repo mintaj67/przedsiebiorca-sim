@@ -26,7 +26,9 @@ import {
   resolvePendingAuctions,
   resolveTradeReceivables,
 } from './negotiations';
+import { resolvePendingSellFrauds, resolvePendingBuyFrauds } from './fraud';
 import { scheduleNextWhiteRaven } from './tradeHelper';
+import { tickWorldEvents } from './worldEvents';
 import { startTaxCombat } from './combat';
 import { startChase } from './chase';
 import { tickCompetitors, snapshotPlayer, INTERACTIONS_PER_TURN } from './competition';
@@ -179,22 +181,28 @@ export function nextTurn(state: GameState): GameState {
   s = tickEconomy(s);
   s = tickCompetitors(s, 0);
 
-  // 2a. CZYTELNE PODSUMOWANIE KWARTAŁU (BILANS + SZCZEGÓŁY)
+  // 2a. CZYTELNE PODSUMOWANIE KWARTAŁU (DOCHÓD NA GÓRZE -> PRZYCHÓD -> ODDZIELONY STAN KONTA)
   const wpl = s.company.finances.wplywy;
   const wyd = s.company.finances.wydatki;
   const totalWplywy = (Object.values(wpl) as number[]).reduce((a, b) => a + b, 0);
   const totalWydatki = (Object.values(wyd) as number[]).reduce((a, b) => a + b, 0);
   const netResult = totalWplywy - totalWydatki;
   const taxRatePct = (getTaxRate(s) * 100).toFixed(1).replace(/\.0$/, '');
+  const netIcon = netResult > 0 ? '▲' : netResult < 0 ? '▼' : '▶';
 
   const balanceLines = [
-    `BILANS (${closingYear} Q${closingQuarter}):`,
+    `BILANS KWARTAŁU (${closingYear} Q${closingQuarter}):`,
+    `══════════════════════════════════`,
+    `${netIcon} DOCHÓD (WYNIK NETTO): ${formatMoney(netResult, s, { signed: true })}`,
+    `══════════════════════════════════`,
     `• Przychód z działalności: ${formatMoney(wpl.przychodyZDzialalnosci, s)}`,
     `• Łączne wpływy: ${formatMoney(totalWplywy, s)}`,
     `• Łączne koszty: ${formatMoney(totalWydatki, s)}`,
-    `• Dochód (wynik netto): ${formatMoney(netResult, s, { signed: true })}`,
     `• Podatek dochodowy (${taxRatePct}%): ${formatMoney(wyd.podatki, s)}`,
-    `• Stan konta po rozliczeniu: ${formatMoney(s.company.finances.stanKonta, s)}`,
+    ``,
+    `──────────────────────────────────`,
+    `🏦 STAN KONTA PO ROZLICZENIU: ${formatMoney(s.company.finances.stanKonta, s)}`,
+    `──────────────────────────────────`,
   ];
 
   const costDetails: string[] = [];
@@ -229,7 +237,7 @@ export function nextTurn(state: GameState): GameState {
     turn: s.turn,
     year: s.year,
     quarter: s.quarter,
-    headline: `Podsumowanie ${closingYear} Q${closingQuarter} · Wynik: ${formatMoney(netResult, s, { signed: true })}`,
+    headline: `Podsumowanie ${closingYear} Q${closingQuarter} · Dochód: ${formatMoney(netResult, s, { signed: true })}`,
     body: sections.join('\n\n'),
     category: 'economy',
     read: false,
@@ -267,10 +275,11 @@ export function nextTurn(state: GameState): GameState {
   }
   if (s.gameOver) return s;
 
-  // 4. REJESTR RUNDY, LIMITY TURY, ODPOWIEDZI NA NEGOCJACJE/LICYTACJE I POWIADOMIENIA
+  // 4. REJESTR RUNDY, LIMITY TURY, ZJAWISKA GLOBALNE, NEGOCJACJE/OSZUSTWA I POWIADOMIENIA
   s.currentActivities = rollActivities(s, rng);
   s.chosenActivityThisTurn = null;
-  s.productionWorkersUsedThisTurn = 0;
+  s.productionWorkersUsedThisTurn = 0;  
+  state.productionOfferPurchasedThisTurn = {};
   s.productionUsedThisTurn = 0;
   s.tradeBoughtThisTurn = 0;
   s.tradeSoldThisTurn = 0;
@@ -286,8 +295,11 @@ export function nextTurn(state: GameState): GameState {
 
   resolvePendingNegotiations(s);
   resolvePendingAuctions(s);
+  resolvePendingSellFrauds(s);
+  resolvePendingBuyFrauds(s);
   generatePassiveNews(s);
   scheduleNextWhiteRaven(s);
+  tickWorldEvents(s);
   checkMafiaInvitation(s);
   checkTaxOfficeNotice(s);
   processExpiredActions(s);

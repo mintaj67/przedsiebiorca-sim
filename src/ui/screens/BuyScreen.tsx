@@ -13,7 +13,13 @@ import { getAllianceTradeDiscount } from '../../engine/competition';
 import { calculateInstallmentPrice } from '../../engine/actions';
 import { formatMoney } from '../../engine/currency';
 import { scaleByInflation } from '../../engine/economy';
-import type { InstallmentOption, TradeSpecialCategory } from '../../engine/types';
+import type {
+  InstallmentOption,
+  TradeSpecialCategory,
+  TradeSupplier,
+  TradeProductOffer,
+  BuyFraudMethod,
+} from '../../engine/types';
 
 const INSTALLMENT_OPTIONS: InstallmentOption[] = [1, 2, 6, 12, 24];
 
@@ -32,15 +38,32 @@ const SPECIAL_BADGES: Record<TradeSpecialCategory, { label: string; className: s
   },
 };
 
+interface DirectBuyDraft {
+  supplier: TradeSupplier;
+  offer: TradeProductOffer;
+  maxAmount: number;
+  amount: number;
+  installments: InstallmentOption;
+}
+
+interface BuyFraudDraft {
+  supplier: TradeSupplier;
+  offer: TradeProductOffer;
+  maxAmount: number;
+  amount: number;
+  method: BuyFraudMethod;
+}
+
 export function BuyScreen() {
-  const { state, buyGoods, attemptBuyFraud, rentWarehouse } = useGameStore();
+  const { state, buyGoods, startBuyFraud, rentWarehouse } = useGameStore();
   const [selectedSupplierId, setSelectedSupplierId] = useState<string | null>(null);
-  const [installmentsByOffer, setInstallmentsByOffer] = useState<Record<string, InstallmentOption>>({});
-  const [fraudQtyByOffer, setFraudQtyByOffer] = useState<Record<string, number>>({});
+  const [buyDraft, setBuyDraft] = useState<DirectBuyDraft | null>(null);
+  const [fraudDraft, setFraudDraft] = useState<BuyFraudDraft | null>(null);
 
   useEffect(() => {
     setSelectedSupplierId(null);
-    setFraudQtyByOffer({});
+    setBuyDraft(null);
+    setFraudDraft(null);
   }, [state?.turn]);
 
   const suppliers = useMemo(() => {
@@ -86,23 +109,329 @@ export function BuyScreen() {
     ? suppliers.find(s => s.id === selectedSupplierId) ?? null
     : null;
 
-  const getInst = (offerKey: string): InstallmentOption => installmentsByOffer[offerKey] ?? 1;
-  const setInst = (offerKey: string, val: InstallmentOption) =>
-    setInstallmentsByOffer(prev => ({ ...prev, [offerKey]: val }));
-
-  const getFraudQty = (offerKey: string, maxCanBuy: number): number => {
-    if (maxCanBuy <= 0) return 0;
-    const raw = fraudQtyByOffer[offerKey] ?? 1;
-    return Math.max(1, Math.min(maxCanBuy, raw));
-  };
-  const setFraudQty = (offerKey: string, val: number) =>
-    setFraudQtyByOffer(prev => ({ ...prev, [offerKey]: val }));
-
   const calcTotal = (unitPrice: number, amount: number, inst: InstallmentOption) => {
     const bulkDiscount = amount >= 50 ? 0.25 : amount >= 10 ? 0.10 : 0;
     const totalDiscount = Math.min(0.45, bulkDiscount + allianceDiscount);
     const base = Math.round(unitPrice * amount * (1 - totalDiscount));
     return calculateInstallmentPrice(base, inst);
+  };
+
+  // =========================================================================
+  // MODAL 1: ZAKUP BEZPOŚREDNI
+  // =========================================================================
+  const renderDirectBuyModal = () => {
+    if (!buyDraft) return null;
+
+    const totalCost = calcTotal(buyDraft.offer.buyPrice, buyDraft.amount, buyDraft.installments);
+    const bulkDiscount = buyDraft.amount >= 50 ? 25 : buyDraft.amount >= 10 ? 10 : 0;
+    const canAfford = buyDraft.installments > 1 || state.company.finances.stanKonta >= totalCost;
+
+    const presets = Array.from(
+      new Set([1, 10, 50, buyDraft.maxAmount].filter(n => n >= 1 && n <= buyDraft.maxAmount))
+    ).sort((a, b) => a - b);
+
+    return (
+      <div className="fixed inset-0 z-50 bg-black/60 flex items-center justify-center p-4 overflow-y-auto">
+        <div className="bg-white rounded-xl shadow-xl border border-stone-300 max-w-lg w-full p-5 my-8 space-y-4 text-xs">
+          <div className="flex justify-between items-start gap-3 border-b border-stone-200 pb-3">
+            <div>
+              <h2 className="text-lg font-bold text-stone-900">
+                🛒 Zakup towaru: {buyDraft.offer.name}
+              </h2>
+              <p className="text-xs text-stone-600">
+                Dostawca: <strong>{buyDraft.supplier.name}</strong> · Cena bazowa:{' '}
+                <strong className="font-mono">{formatMoney(buyDraft.offer.buyPrice, state)}/szt.</strong>
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={() => setBuyDraft(null)}
+              className="px-2.5 py-1 rounded border border-stone-300 hover:bg-stone-100 font-bold"
+            >
+              ✕
+            </button>
+          </div>
+
+          {/* Liczba sztuk */}
+          <div>
+            <label className="block text-[10px] uppercase font-bold text-stone-500 mb-1">
+              Liczba sztuk (maks. {buyDraft.maxAmount})
+            </label>
+            <input
+              type="number"
+              min={1}
+              max={buyDraft.maxAmount}
+              value={buyDraft.amount}
+              onChange={e =>
+                setBuyDraft(d =>
+                  d
+                    ? { ...d, amount: Math.max(1, Math.min(d.maxAmount, Number(e.target.value) || 1)) }
+                    : null
+                )
+              }
+              className="w-full border rounded-lg p-2 font-mono font-bold text-sm"
+            />
+            {presets.length > 1 && (
+              <div className="flex gap-1 mt-1.5">
+                {presets.map(n => (
+                  <button
+                    key={n}
+                    type="button"
+                    onClick={() => setBuyDraft(d => (d ? { ...d, amount: n } : null))}
+                    className={`flex-1 py-1 rounded border text-[10px] font-semibold ${
+                      buyDraft.amount === n
+                        ? 'bg-stone-900 text-white border-stone-900'
+                        : 'bg-stone-50 text-stone-700 border-stone-300 hover:bg-stone-100'
+                    }`}
+                  >
+                    {n === buyDraft.maxAmount && n > 1 && n !== 10 && n !== 50
+                      ? `Maks. (${n})`
+                      : n === 10
+                        ? '10x (-10%)'
+                        : n === 50
+                          ? '50x (-25%)'
+                          : `${n}x`}
+                  </button>
+                ))}
+              </div>
+            )}
+          </div>
+
+          {/* Warunki płatności */}
+          <div className="bg-stone-50 border border-stone-200 rounded-lg p-3 space-y-2">
+            <div className="font-bold text-stone-800">Warunki płatności (liczba rat)</div>
+            <div className="grid grid-cols-5 gap-1">
+              {INSTALLMENT_OPTIONS.map(inst => (
+                <button
+                  key={inst}
+                  type="button"
+                  onClick={() => setBuyDraft(d => (d ? { ...d, installments: inst } : null))}
+                  className={`py-1.5 rounded border text-[10px] font-semibold ${
+                    buyDraft.installments === inst
+                      ? 'bg-stone-900 text-white border-stone-900'
+                      : 'bg-white text-stone-700 border-stone-300 hover:bg-stone-100'
+                  }`}
+                >
+                  {inst === 1 ? '1 (Got.)' : `${inst}r.`}
+                </button>
+              ))}
+            </div>
+            {(bulkDiscount > 0 || allianceDiscount > 0) && (
+              <div className="text-[11px] text-emerald-800 font-semibold">
+                Aktywne rabaty: {bulkDiscount > 0 ? `hurtowy -${bulkDiscount}%` : ''}
+                {bulkDiscount > 0 && allianceDiscount > 0 ? ' + ' : ''}
+                {allianceDiscount > 0 ? `sojuszniczy -${Math.round(allianceDiscount * 100)}%` : ''}
+              </div>
+            )}
+          </div>
+
+          {/* Podsumowanie */}
+          <div className="rounded-lg border border-blue-300 bg-blue-50 p-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+            <div>
+              <div className="text-[10px] uppercase font-bold text-blue-900">
+                {buyDraft.installments === 1 ? 'Koszt zakupu (gotówka)' : `Łączny koszt (${buyDraft.installments} rat)`}
+              </div>
+              <div className="font-mono font-bold text-base text-blue-950">
+                {formatMoney(totalCost, state)}
+              </div>
+              {!canAfford && (
+                <div className="text-[11px] text-red-700 font-semibold">
+                  Za mało środków na koncie (rozważ raty).
+                </div>
+              )}
+            </div>
+
+            <div className="flex gap-2 shrink-0">
+              <button
+                type="button"
+                onClick={() => setBuyDraft(null)}
+                className="px-3 py-2 rounded-lg border border-stone-300 bg-white text-stone-800 font-semibold hover:bg-stone-100"
+              >
+                Anuluj
+              </button>
+              <button
+                type="button"
+                disabled={!canAfford}
+                onClick={() => {
+                  buyGoods(buyDraft.supplier, buyDraft.offer, buyDraft.amount, buyDraft.installments);
+                  setBuyDraft(null);
+                }}
+                className="px-4 py-2 rounded-lg bg-blue-700 hover:bg-blue-800 text-white font-bold disabled:opacity-40"
+              >
+                🛒 Potwierdź zakup
+              </button>
+            </div>
+          </div>
+        </div>
+      </div>
+    );
+  };
+
+  // =========================================================================
+  // MODAL 2: OSZUSTWO PRZY ZAKUPIE
+  // =========================================================================
+  const renderBuyFraudModal = () => {
+    if (!fraudDraft) return null;
+
+    const savedCost = calcTotal(fraudDraft.offer.buyPrice, fraudDraft.amount, 1);
+    const presets = Array.from(
+      new Set([1, 10, 50, fraudDraft.maxAmount].filter(n => n >= 1 && n <= fraudDraft.maxAmount))
+    ).sort((a, b) => a - b);
+
+    return (
+      <div className="fixed inset-0 z-50 bg-black/60 flex items-center justify-center p-4 overflow-y-auto">
+        <div className="bg-white rounded-xl shadow-xl border-2 border-red-400 max-w-lg w-full p-5 my-8 space-y-4 text-xs">
+          <div className="flex justify-between items-start gap-3 border-b border-red-200 pb-3">
+            <div>
+              <h2 className="text-lg font-bold text-red-900">
+                🚨 OSZUSTWO: {fraudDraft.supplier.name}
+              </h2>
+              <p className="text-xs text-stone-600">
+                Odbierasz <strong>{fraudDraft.offer.name}</strong> do magazynu bez płacenia gotówką. Reakcja dostawcy może pojawić się w Skrzynce w kolejnej turze.
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={() => setFraudDraft(null)}
+              className="px-2.5 py-1 rounded border border-stone-300 hover:bg-stone-100 font-bold"
+            >
+              ✕
+            </button>
+          </div>
+
+          {/* Liczba sztuk */}
+          <div>
+            <label className="block text-[10px] uppercase font-bold text-stone-500 mb-1">
+              Liczba sztuk do przejęcia (maks. {fraudDraft.maxAmount})
+            </label>
+            <input
+              type="number"
+              min={1}
+              max={fraudDraft.maxAmount}
+              value={fraudDraft.amount}
+              onChange={e =>
+                setFraudDraft(d =>
+                  d
+                    ? { ...d, amount: Math.max(1, Math.min(d.maxAmount, Number(e.target.value) || 1)) }
+                    : null
+                )
+              }
+              className="w-full border rounded-lg p-2 font-mono font-bold text-sm"
+            />
+            {presets.length > 1 && (
+              <div className="flex gap-1 mt-1.5">
+                {presets.map(n => (
+                  <button
+                    key={n}
+                    type="button"
+                    onClick={() => setFraudDraft(d => (d ? { ...d, amount: n } : null))}
+                    className={`flex-1 py-1 rounded border text-[10px] font-semibold ${
+                      fraudDraft.amount === n
+                        ? 'bg-red-700 text-white border-red-700'
+                        : 'bg-stone-50 text-stone-700 border-stone-300 hover:bg-stone-100'
+                    }`}
+                  >
+                    {n === fraudDraft.maxAmount && n > 1 && n !== 10 && n !== 50 ? `Maks. (${n})` : `${n}x`}
+                  </button>
+                ))}
+              </div>
+            )}
+          </div>
+
+          {/* Metoda oszustwa (bez podawania procentów) */}
+          <div className="space-y-2">
+            <div className="font-bold text-stone-800 uppercase text-[10px]">Wybierz sposób:</div>
+
+            <button
+              type="button"
+              onClick={() => setFraudDraft(d => (d ? { ...d, method: 'fake_transfer' } : null))}
+              className={`w-full text-left p-3 rounded-lg border-2 transition ${
+                fraudDraft.method === 'fake_transfer'
+                  ? 'border-red-600 bg-red-50'
+                  : 'border-stone-200 bg-white hover:bg-stone-50'
+              }`}
+            >
+              <div className="font-bold text-stone-900">💸 Nie zapłać (lewy kwit przelewu)</div>
+              <div className="text-[11px] text-stone-600 mt-0.5">
+                Odbierasz partię towaru i nie robisz żadnego przelewu. Jeśli dostawca się upomni, będziesz się tłumaczyć w Skrzynce.
+              </div>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setFraudDraft(d => (d ? { ...d, method: 'newspapers' } : null))}
+              className={`w-full text-left p-3 rounded-lg border-2 transition ${
+                fraudDraft.method === 'newspapers'
+                  ? 'border-red-600 bg-red-50'
+                  : 'border-stone-200 bg-white hover:bg-stone-50'
+              }`}
+            >
+              <div className="font-bold text-stone-900">📰 Wręcz kopertę z pociętymi gazetami</div>
+              <div className="text-[11px] text-stone-600 mt-0.5">
+                Przekazujesz grubą kopertę wypchaną makulaturą zamiast gotówki. Jeśli sprawa wyjdzie na jaw, czekają Cię inne wymówki.
+              </div>
+            </button>
+
+            {state.ceo.inMafia && (
+              <button
+                type="button"
+                onClick={() => setFraudDraft(d => (d ? { ...d, method: 'horse_head' } : null))}
+                className={`w-full text-left p-3 rounded-lg border-2 transition ${
+                  fraudDraft.method === 'horse_head'
+                    ? 'border-red-700 bg-red-100/70'
+                    : 'border-amber-300 bg-amber-50/40 hover:bg-amber-50'
+                }`}
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <span className="font-bold text-stone-900">🐴 Wyślij głowę konia</span>
+                  <span className="text-[10px] bg-red-700 text-white px-1.5 py-0.5 rounded font-bold uppercase">
+                    Tylko Mafia
+                  </span>
+                </div>
+                <div className="text-[11px] text-stone-600 mt-0.5">
+                  Propozycja nie do zakwestionowania — może uciszyć dostawcę od razu, ale niesie ryzyko głośnego skandalu.
+                </div>
+              </button>
+            )}
+          </div>
+
+          {/* Podsumowanie */}
+          <div className="rounded-lg border border-red-300 bg-red-50 p-3 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+            <div>
+              <div className="text-[10px] uppercase font-bold text-red-900">
+                Wartość przejmowanego towaru
+              </div>
+              <div className="font-mono font-bold text-base text-red-950">
+                {formatMoney(savedCost, state)} (0 PLN z kasy)
+              </div>
+              <div className="text-[11px] text-red-800">
+                Tej decyzji nie można cofnąć (Undo).
+              </div>
+            </div>
+
+            <div className="flex gap-2 shrink-0">
+              <button
+                type="button"
+                onClick={() => setFraudDraft(null)}
+                className="px-3 py-2 rounded-lg border border-stone-300 bg-white text-stone-800 font-semibold hover:bg-stone-100"
+              >
+                Anuluj
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  startBuyFraud(fraudDraft.supplier, fraudDraft.offer, fraudDraft.amount, fraudDraft.method);
+                  setFraudDraft(null);
+                }}
+                className="px-4 py-2 rounded-lg bg-red-600 hover:bg-red-700 text-white font-bold uppercase"
+              >
+                🚨 Wykonaj
+              </button>
+            </div>
+          </div>
+        </div>
+      </div>
+    );
   };
 
   // =========================================================================
@@ -114,6 +443,9 @@ export function BuyScreen() {
 
     return (
       <div className="p-4 md:p-6">
+        {renderDirectBuyModal()}
+        {renderBuyFraudModal()}
+
         <div className="flex flex-col lg:flex-row justify-between items-start lg:items-center gap-3 mb-5">
           <button
             type="button"
@@ -192,13 +524,12 @@ export function BuyScreen() {
 
         {allianceDiscount > 0 && (
           <div className="bg-emerald-50 border border-emerald-200 text-emerald-950 rounded-lg px-3.5 py-2 mb-5 text-xs">
-            🤝 Aktywny rabat sojuszniczy: <strong>-{Math.round(allianceDiscount * 100)}%</strong> (wliczony w kwoty na przyciskach).
+            🤝 Aktywny rabat sojuszniczy: <strong>-{Math.round(allianceDiscount * 100)}%</strong> (naliczany automatycznie przy zakupie).
           </div>
         )}
 
         <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4">
           {products.map((offer) => {
-            const offerInst = getInst(offer.offerKey);
             const remainingOfferStock = getRemainingOfferStock(state, offer);
             const isSoldOut = remainingOfferStock !== null && remainingOfferStock <= 0;
             const isMystery = Boolean(offer.isMysteryBag);
@@ -209,20 +540,8 @@ export function BuyScreen() {
               remainingOfferStock ?? Number.MAX_SAFE_INTEGER
             );
 
-            const cost1 = calcTotal(offer.buyPrice, 1, offerInst);
-            const cost10 = calcTotal(offer.buyPrice, 10, offerInst);
-            const cost50 = calcTotal(offer.buyPrice, 50, offerInst);
-            const costAllLimited =
-              remainingOfferStock !== null && remainingOfferStock > 1
-                ? calcTotal(offer.buyPrice, Math.min(remainingOfferStock, maxCanBuyNow), offerInst)
-                : 0;
-
             const fraudKey = `buy__${offer.offerKey}`;
             const fraudStatus = state.fraudAttemptedThisTurn?.[fraudKey];
-            const fraudQty = getFraudQty(offer.offerKey, maxCanBuyNow);
-            const fraudPresetAmounts = Array.from(
-              new Set([1, 10, 50, maxCanBuyNow].filter(n => n >= 1 && n <= maxCanBuyNow))
-            ).sort((a, b) => a - b);
 
             const badge = offer.specialCategory ? SPECIAL_BADGES[offer.specialCategory] : null;
             const demandColor =
@@ -304,153 +623,46 @@ export function BuyScreen() {
                 </div>
 
                 {!isSoldOut && (
-                  <div>
-                    <div className="mb-2.5">
-                      <div className="text-[10px] text-stone-500 uppercase font-semibold mb-1">
-                        Liczba rat:
-                      </div>
-                      <div className="grid grid-cols-5 gap-1">
-                        {INSTALLMENT_OPTIONS.map((inst) => (
-                          <button
-                            key={inst}
-                            type="button"
-                            onClick={() => setInst(offer.offerKey, inst)}
-                            className={`py-1 rounded text-[10px] font-semibold border transition ${
-                              offerInst === inst
-                                ? 'bg-stone-900 text-white border-stone-900'
-                                : 'bg-white text-stone-700 border-stone-300 hover:bg-stone-100'
-                            }`}
-                          >
-                            {inst === 1 ? '1 (Got.)' : `${inst}r.`}
-                          </button>
-                        ))}
-                      </div>
-                    </div>
+                  <div className="space-y-1.5 pt-1">
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setBuyDraft({
+                          supplier: selectedSupplier,
+                          offer,
+                          maxAmount: maxCanBuyNow,
+                          amount: Math.min(maxCanBuyNow, 1),
+                          installments: 1,
+                        })
+                      }
+                      disabled={maxCanBuyNow < 1}
+                      className="w-full py-2 px-3 rounded-lg bg-blue-700 hover:bg-blue-800 text-white font-bold transition disabled:opacity-40"
+                    >
+                      🛒 Kup towar
+                    </button>
 
-                    <div className="space-y-1.5">
+                    {fraudStatus ? (
+                      <div className="text-center py-1.5 px-2 rounded-lg border border-amber-300 bg-amber-50 text-amber-950 text-[11px] font-bold">
+                        🎭 Towar przejęty (reakcja w nast. turze)
+                      </div>
+                    ) : (
                       <button
                         type="button"
-                        onClick={() => buyGoods(selectedSupplier, offer, 1, offerInst)}
-                        disabled={
-                          maxCanBuyNow < 1 ||
-                          (offerInst === 1 && state.company.finances.stanKonta < cost1)
+                        onClick={() =>
+                          setFraudDraft({
+                            supplier: selectedSupplier,
+                            offer,
+                            maxAmount: maxCanBuyNow,
+                            amount: Math.min(maxCanBuyNow, Math.max(1, Math.min(maxCanBuyNow, 10))),
+                            method: 'fake_transfer',
+                          })
                         }
-                        className="w-full flex justify-between items-center bg-white hover:bg-stone-100 border border-stone-300 px-3 py-2 rounded-lg transition disabled:opacity-40"
+                        disabled={maxCanBuyNow < 1}
+                        className="w-full py-2 px-3 rounded-lg bg-red-600 hover:bg-red-700 text-white font-bold uppercase tracking-wide transition disabled:opacity-40"
                       >
-                        <span className="font-bold">Kup 1 szt.</span>
-                        <span className="font-mono font-semibold">{formatMoney(cost1, state)}</span>
+                        🚨 OSZUSTWO
                       </button>
-
-                      {remainingOfferStock !== null ? (
-                        remainingOfferStock > 1 && maxCanBuyNow > 1 && (
-                          <button
-                            type="button"
-                            onClick={() =>
-                              buyGoods(
-                                selectedSupplier,
-                                offer,
-                                Math.min(remainingOfferStock, maxCanBuyNow),
-                                offerInst
-                              )
-                            }
-                            disabled={
-                              offerInst === 1 && state.company.finances.stanKonta < costAllLimited
-                            }
-                            className="w-full flex justify-between items-center bg-blue-700 hover:bg-blue-800 text-white px-3 py-2 rounded-lg font-semibold transition disabled:opacity-40"
-                          >
-                            <span>Kup maks. ({Math.min(remainingOfferStock, maxCanBuyNow)} szt.)</span>
-                            <span className="font-mono font-bold">
-                              {formatMoney(costAllLimited, state)}
-                            </span>
-                          </button>
-                        )
-                      ) : (
-                        <>
-                          <button
-                            type="button"
-                            onClick={() => buyGoods(selectedSupplier, offer, 10, offerInst)}
-                            disabled={
-                              maxCanBuyNow < 10 ||
-                              (offerInst === 1 && state.company.finances.stanKonta < cost10)
-                            }
-                            className="w-full flex justify-between items-center bg-blue-50 hover:bg-blue-100 border border-blue-200 text-blue-950 px-3 py-2 rounded-lg transition disabled:opacity-40"
-                          >
-                            <div>
-                              <span className="font-bold">Kup 10 szt.</span>
-                              <span className="text-[10px] text-blue-700 font-semibold ml-1.5 bg-blue-100 px-1.5 py-0.5 rounded">
-                                -10%
-                              </span>
-                            </div>
-                            <span className="font-mono font-bold">{formatMoney(cost10, state)}</span>
-                          </button>
-
-                          <button
-                            type="button"
-                            onClick={() => buyGoods(selectedSupplier, offer, 50, offerInst)}
-                            disabled={
-                              maxCanBuyNow < 50 ||
-                              (offerInst === 1 && state.company.finances.stanKonta < cost50)
-                            }
-                            className="w-full flex justify-between items-center bg-blue-700 hover:bg-blue-800 text-white px-3 py-2 rounded-lg font-semibold transition disabled:opacity-40"
-                          >
-                            <div>
-                              <span className="font-bold">Kup 50 szt.</span>
-                              <span className="text-[10px] text-blue-200 font-semibold ml-1.5 bg-blue-800/80 px-1.5 py-0.5 rounded">
-                                -25%
-                              </span>
-                            </div>
-                            <span className="font-mono font-bold">{formatMoney(cost50, state)}</span>
-                          </button>
-                        </>
-                      )}
-
-                      {/* Opcja OSZUSTWA przy zakupie */}
-                      <div className="pt-2 mt-2 border-t border-stone-200">
-                        {fraudStatus ? (
-                          <div
-                            className={`text-center py-1.5 px-2 rounded-lg border text-[11px] font-bold ${
-                              fraudStatus === 'success'
-                                ? 'bg-amber-50 border-amber-300 text-amber-900'
-                                : 'bg-red-50 border-red-300 text-red-800'
-                            }`}
-                          >
-                            {fraudStatus === 'success'
-                              ? '🎭 Oszustwo udane w tej turze'
-                              : '🚨 Wpadka przy oszustwie w tej turze'}
-                          </div>
-                        ) : (
-                          <div className="space-y-1.5">
-                            {fraudPresetAmounts.length > 1 && (
-                              <div className="flex gap-1">
-                                {fraudPresetAmounts.map((n) => (
-                                  <button
-                                    key={n}
-                                    type="button"
-                                    onClick={() => setFraudQty(offer.offerKey, n)}
-                                    className={`flex-1 py-0.5 rounded text-[10px] font-semibold border transition ${
-                                      fraudQty === n
-                                        ? 'bg-red-700 text-white border-red-700'
-                                        : 'bg-white text-stone-700 border-stone-300 hover:bg-stone-100'
-                                    }`}
-                                  >
-                                    {n === maxCanBuyNow && n > 1 && n !== 10 && n !== 50 ? `Maks. (${n})` : `${n}x`}
-                                  </button>
-                                ))}
-                              </div>
-                            )}
-                            <button
-                              type="button"
-                              onClick={() => attemptBuyFraud(selectedSupplier, offer, fraudQty)}
-                              disabled={maxCanBuyNow < 1 || fraudQty < 1}
-                              title="Spróbuj przejąć towar na lewy weksel bez płacenia. Wpadka mocno zbija reputację."
-                              className="w-full py-2 px-3 rounded-lg bg-red-600 hover:bg-red-700 text-white font-bold uppercase tracking-wide transition disabled:opacity-40"
-                            >
-                              🚨 OSZUSTWO ({Math.max(1, fraudQty)} szt. za darmo)
-                            </button>
-                          </div>
-                        )}
-                      </div>
-                    </div>
+                    )}
                   </div>
                 )}
               </div>

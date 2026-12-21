@@ -13,6 +13,7 @@ import {
   FLOWERS_BONUS,
 } from './constants';
 import { applyEffects } from './actions';
+import { getWorldModifiers } from './worldEvents';
 
 export function addNewsItem(state: GameState, item: Omit<NewsItem, 'read'>): void {
   const fullItem: NewsItem = { ...item, read: false };
@@ -128,7 +129,11 @@ export function checkTaxOfficeNotice(state: GameState): void {
     (c) => (c.status ?? 'active') === 'active' && c.isAlliedWithPlayer
   ).length;
 
-  const effectiveThreshold = Math.max(5, SKARBOWKA_THRESHOLD - allyCount * 3);
+  const worldMods = getWorldModifiers(state);
+  const effectiveThreshold = Math.max(
+    5,
+    Math.min(75, SKARBOWKA_THRESHOLD - allyCount * 3 + worldMods.taxOfficeThresholdDelta)
+  );
   if (state.company.reputation.opiniaSkarbowa >= effectiveThreshold) return;
 
   if (allyCount > 0) {
@@ -182,8 +187,9 @@ export function checkEmployeeUnrest(state: GameState): void {
 
   const isUnhappy = state.company.reputation.opiniaPracownicy < 40;
   const rng = makeRng(state.seed, state.turn * 11 + 4);
+  const worldMods = getWorldModifiers(state);
 
-  const chance = isUnhappy ? 1.0 : 0.15;
+  const chance = isUnhappy ? 1.0 : Math.min(0.85, 0.15 + worldMods.employeeUnrestChanceBonus);
   if (rng.next() > chance) return;
 
   addActionableNewsItem(state, {

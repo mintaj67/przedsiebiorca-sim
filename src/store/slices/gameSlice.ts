@@ -9,6 +9,10 @@ import type {
   TradeBuyer,
   TradeProductOffer,
   TradeSpecialCategory,
+  SellFraudMethod,
+  SellFraudExcuseId,
+  BuyFraudMethod,
+  BuyFraudExcuseId,
   ServiceOrder,
   NewsItem,
   WarDemandType,
@@ -40,10 +44,10 @@ import {
   buyGoods as buyGoodsEngine,
   askBuyerPrice as askBuyerPriceEngine,
   sellGoods as sellGoodsEngine,
-  attemptSellFraud as attemptSellFraudEngine,
-  attemptBuyFraud as attemptBuyFraudEngine,
   resolveComplaint as resolveComplaintEngine,
   buyProductionTool as buyProductionToolEngine,
+  buyProductionIngredient as buyProductionIngredientEngine,
+  runRecipeBatch as runRecipeBatchEngine,
   runProductionBatch as runProductionBatchEngine,
   sellProducedStock as sellProducedStockEngine,
   buyRawMaterials as buyRawMaterialsEngine,
@@ -59,6 +63,14 @@ import {
   type StartNegotiationParams,
   type StartAuctionParams,
 } from '../../engine/negotiations';
+import {
+  startSellFraud as startSellFraudEngine,
+  respondToFraudExcuse as respondToFraudExcuseEngine,
+  respondToFraudFollowup as respondToFraudFollowupEngine,
+  startBuyFraud as startBuyFraudEngine,
+  respondToBuyFraudExcuse as respondToBuyFraudExcuseEngine,
+  respondToBuyFraudFollowup as respondToBuyFraudFollowupEngine,
+} from '../../engine/fraud';
 import {
   interactWithCompetitor as interactWithCompetitorEngine,
   proposeAlliance as proposeAllianceEngine,
@@ -115,18 +127,24 @@ export interface GameSlice {
     productName?: string,
     specialCategory?: TradeSpecialCategory | null
   ) => void;
-  attemptSellFraud: (
+  startSellFraud: (
     buyer: TradeBuyer,
     resId: string,
     amount: number,
     offeredUnitPrice: number,
-    productName?: string
+    productName: string,
+    method: SellFraudMethod
   ) => void;
-  attemptBuyFraud: (
+  respondToFraudExcuse: (fraudId: string, excuseId: SellFraudExcuseId) => void;
+  respondToFraudFollowup: (fraudId: string, action: 'send_goods' | 'ignore') => void;
+  startBuyFraud: (
     supplier: TradeSupplier,
     offer: TradeProductOffer,
-    amount: number
+    amount: number,
+    method: BuyFraudMethod
   ) => void;
+  respondToBuyFraudExcuse: (fraudId: string, excuseId: BuyFraudExcuseId) => void;
+  respondToBuyFraudFollowup: (fraudId: string, action: 'pay_money' | 'ignore') => void;
   startNegotiation: (params: StartNegotiationParams) => void;
   startAuction: (params: StartAuctionParams) => void;
   respondToNegotiation: (negotiationId: string, action: 'accept' | 'counter' | 'reject') => void;
@@ -150,6 +168,14 @@ export interface GameSlice {
   requestParentBailout: () => void;
   // --- Produkcja ---
   buyProductionTool: (toolId: string) => void;
+  buyProductionIngredient: (offerKey: string, amount: number) => void;
+  runRecipeBatch: (
+    recipeId: string,
+    toolId: string,
+    workersCount: number,
+    optionalIngredientIds?: string[],
+    sellNowAmount?: number
+  ) => void;
   runProductionBatch: (
     ingredientId: string,
     toolId: string,
@@ -222,7 +248,7 @@ export const createGameSlice: StateCreator<any, [], [], GameSlice> = (set, get) 
     takeEmergencyLoan: () => commit(applyEmergencyLoan),
     takeLoan: (source, amount) => commit((s) => applyLoan(s, source, amount)),
 
-    // --- Handel, negocjacje i licytacje ---
+    // --- Handel, oszustwa, negocjacje i licytacje ---
     buyGoods: (supplier, offer, amount, installments = 1) =>
       commit((s) => buyGoodsEngine(s, supplier, offer, amount, installments)),
     askBuyerPrice: (buyer, resId, offeredUnitPrice) =>
@@ -231,12 +257,20 @@ export const createGameSlice: StateCreator<any, [], [], GameSlice> = (set, get) 
       commit((s) =>
         sellGoodsEngine(s, buyer, resId, amount, unitPrice, installments, productName, specialCategory)
       ),
-    attemptSellFraud: (buyer, resId, amount, offeredUnitPrice, productName) =>
+    startSellFraud: (buyer, resId, amount, offeredUnitPrice, productName, method) =>
       commit((s) =>
-        attemptSellFraudEngine(s, buyer, resId, amount, offeredUnitPrice, productName)
+        startSellFraudEngine(s, buyer, resId, amount, offeredUnitPrice, productName, method)
       ),
-    attemptBuyFraud: (supplier, offer, amount) =>
-      commit((s) => attemptBuyFraudEngine(s, supplier, offer, amount)),
+    respondToFraudExcuse: (fraudId, excuseId) =>
+      commit((s) => respondToFraudExcuseEngine(s, fraudId, excuseId)),
+    respondToFraudFollowup: (fraudId, action) =>
+      commit((s) => respondToFraudFollowupEngine(s, fraudId, action)),
+    startBuyFraud: (supplier, offer, amount, method) =>
+      commit((s) => startBuyFraudEngine(s, supplier, offer, amount, method)),
+    respondToBuyFraudExcuse: (fraudId, excuseId) =>
+      commit((s) => respondToBuyFraudExcuseEngine(s, fraudId, excuseId)),
+    respondToBuyFraudFollowup: (fraudId, action) =>
+      commit((s) => respondToBuyFraudFollowupEngine(s, fraudId, action)),
     startNegotiation: (params) => commit((s) => startNegotiationEngine(s, params)),
     startAuction: (params) => commit((s) => startAuctionEngine(s, params)),
     respondToNegotiation: (negotiationId, action) =>
@@ -265,6 +299,25 @@ export const createGameSlice: StateCreator<any, [], [], GameSlice> = (set, get) 
 
     // --- Produkcja ---
     buyProductionTool: (toolId) => commit((s) => buyProductionToolEngine(s, toolId)),
+    buyProductionIngredient: (offerKey, amount) =>
+      commit((s) => buyProductionIngredientEngine(s, offerKey, amount)),
+    runRecipeBatch: (
+      recipeId,
+      toolId,
+      workersCount,
+      optionalIngredientIds = [],
+      sellNowAmount = 0
+    ) =>
+      commit((s) =>
+        runRecipeBatchEngine(
+          s,
+          recipeId,
+          toolId,
+          workersCount,
+          optionalIngredientIds,
+          sellNowAmount
+        )
+      ),
     runProductionBatch: (ingredientId, toolId, workersCount, sellNowAmount = 0) =>
       commit((s) =>
         runProductionBatchEngine(s, ingredientId, toolId, workersCount, sellNowAmount)

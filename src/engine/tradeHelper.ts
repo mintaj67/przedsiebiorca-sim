@@ -14,6 +14,7 @@ import { getCategoryId } from './competition';
 import { getCompanyActivities, getCategoryIdsForActivities } from './activityHelper';
 import { getPriceIndex, scaleByInflation } from './economy';
 import { TRADE_OFFER_LIMITS, MAX_NEWS } from './constants';
+import { getWorldModifiers, isProductBanned } from './worldEvents';
 import tradeData from '../data/trade_data.json';
 import productionData from '../data/production_data.json';
 
@@ -146,6 +147,7 @@ export interface StoredTradeItemEstimate {
   demandPercent: number;
   marketUnitPrice: number;
   specialCategory: TradeSpecialCategory | null;
+  isBanned?: boolean;
 }
 
 /**
@@ -285,6 +287,12 @@ function describeCompetitorRelation(opinion: number): string {
   return 'napięte';
 }
 
+function isShadySupplier(s: RawSupplierJson): boolean {
+  return Boolean(
+    s.req?.maxRep !== undefined || s.req?.minRepMafia !== undefined || s.tier === 'losowa'
+  );
+}
+
 function meetsSupplierRequirements(state: GameState, s: RawSupplierJson): boolean {
   const req = s.req;
   if (!req) return true;
@@ -348,9 +356,9 @@ function getQuarterlySpecialMap(
 
 /**
  * TODO / PRZYPOMNIENIE:
- * Obecnie popyt na produkty w handlu losowany jest co turę (ok. 70%–140%).
- * W kolejnej iteracji zamienić losowość na system oparty o pory roku (Q1–Q4),
- * koniunkturę makroekonomiczną oraz wydarzenia rynkowe.
+ * Obecnie popyt bazowy na produkty w handlu losowany jest co turę (ok. 72%–140%)
+ * i mnożony przez aktywne Zjawiska Globalne (worldEvents.ts).
+ * W kolejnej iteracji zamienić bazową losowość na system oparty o pory roku (Q1–Q4).
  */
 function getProductDemandFactor(
   state: GameState,
@@ -358,13 +366,14 @@ function getProductDemandFactor(
   special: TradeSpecialCategory | null
 ): number {
   const demandRng = makeRng(`${state.seed}:prod-random-demand:${productId}`, state.turn * 29 + 7);
-  let factor = 0.72 + demandRng.next() * 0.68;
+  const worldMods = getWorldModifiers(state);
+  let factor = (0.72 + demandRng.next() * 0.68) * worldMods.demandMultiplier;
 
   if (special === 'hit_sezonu') factor *= 1.3;
   else if (special === 'deficytowy') factor *= 1.25;
   else if (special === 'bialy_kruk') factor *= 1.35;
 
-  return Math.max(0.55, Math.min(2.1, factor));
+  return Math.max(0.3, Math.min(2.5, factor));
 }
 
 function buildProductOffer(
@@ -379,6 +388,7 @@ function buildProductOffer(
 ): TradeProductOffer {
   const priceIndex = getPriceIndex(state);
   const demandFactor = getProductDemandFactor(state, product.id, special);
+  const banned = isProductBanned(state, product.id);
 
   const qRange: [number, number] = product.qualityRange
     ? product.qualityRange
@@ -401,6 +411,11 @@ function buildProductOffer(
   } else if (special === 'bialy_kruk') {
     specialBuyMod = 1.25;
     availableStock = rng.int(1, 2);
+  }
+
+  if (banned) {
+    specialBuyMod *= 1.25;
+    availableStock = availableStock !== null ? Math.min(availableStock, 6) : rng.int(2, 6);
   }
 
   const vendorJitter = 0.94 + rng.next() * 0.12;
@@ -427,11 +442,16 @@ function buildProductOffer(
               : 'jakość zmienna'
       }.`;
 
+  const baseDesc = product.desc ?? fallbackDesc;
+  const finalDesc = banned
+    ? `[OBJĘTY ZAKAZEM / KONTRABANDA] ${baseDesc}`
+    : baseDesc;
+
   return {
     offerKey: `${supplierId}__${product.id}`,
     productId: product.id,
     name: product.name,
-    desc: product.desc ?? fallbackDesc,
+    desc: finalDesc,
     quality: rolledQuality,
     qualityRange: qRange,
     isMysteryBag,
@@ -443,6 +463,7 @@ function buildProductOffer(
         (product.supplierIds && product.supplierIds.length === 1 && product.supplierIds[0] === supplierId)
     ),
     availableStock,
+    isBanned: banned,
   };
 }
 
@@ -474,17 +495,26 @@ function buildWhiteRavenOffer(
     specialCategory: 'bialy_kruk',
     isExclusive: true,
     availableStock,
+    isBanned: false,
   };
 }
 
 function pickProductsForSupplier(
+  state: GameState,
   sup: RawSupplierJson,
   eligibleProducts: TradeProductDefinition[],
   maxProducts: number,
   rng: ReturnType<typeof makeRng>
 ): TradeProductDefinition[] {
-  const mysteryBags = eligibleProducts.filter(p => p.isMysteryBag);
-  const nonMystery = eligibleProducts.filter(p => !p.isMysteryBag);
+  // Legalni dostawcy wycofują zbanowane produkty; źródła półoficjalne/losowe nadal mogą je sprzedawać
+  const shady = isShadySupplier(sup);
+  const availableForSup = shady
+    ? eligibleProducts
+    : eligibleProducts.filter(p => !isProductBanned(state, p.id));
+  const pool = availableForSup.length > 0 ? availableForSup : eligibleProducts;
+
+  const mysteryBags = pool.filter(p => p.isMysteryBag);
+  const nonMystery = pool.filter(p => !p.isMysteryBag);
 
   const picked: TradeProductDefinition[] = [];
   const usedIds = new Set<string>();
@@ -502,7 +532,7 @@ function pickProductsForSupplier(
       addOne(shuffledBags[i]);
     }
     const restPool = shuffleWithRng(
-      eligibleProducts.filter(p => !usedIds.has(p.id)),
+      pool.filter(p => !usedIds.has(p.id)),
       rng
     );
     for (const p of restPool) {
@@ -531,8 +561,8 @@ function pickProductsForSupplier(
     addOne(p);
   }
 
-  if (picked.length === 0 && eligibleProducts.length > 0) {
-    addOne(eligibleProducts[0]);
+  if (picked.length === 0 && pool.length > 0) {
+    addOne(pool[0]);
   }
 
   return picked;
@@ -630,7 +660,13 @@ export function generateTradeSuppliers(state: GameState): TradeSupplier[] {
         ? Math.max(0, maxProductsPerSupplier - 1)
         : maxProductsPerSupplier;
 
-      const pickedDefs = pickProductsForSupplier(sup, eligibleProducts, slotsForRegular, rng);
+      const pickedDefs = pickProductsForSupplier(
+        state,
+        sup,
+        eligibleProducts,
+        slotsForRegular,
+        rng
+      );
       const offers: TradeProductOffer[] = pickedDefs.map(p =>
         buildProductOffer(
           state,
@@ -681,7 +717,9 @@ export function generateTradeSuppliers(state: GameState): TradeSupplier[] {
       else if (comp.opinionOfPlayer > 60) compBias *= 0.93;
       if (comp.condition < 35) compBias *= 0.84;
 
-      const compPool = eligibleProducts.filter(p => !p.exclusiveSupplierId && !p.isMysteryBag);
+      const compPool = eligibleProducts.filter(
+        p => !p.exclusiveSupplierId && !p.isMysteryBag && !isProductBanned(state, p.id)
+      );
       const pickedForComp = shuffleWithRng(
         compPool.length > 0 ? compPool : eligibleProducts,
         rng
@@ -730,6 +768,7 @@ export function generateTradeSuppliers(state: GameState): TradeSupplier[] {
 
 /**
  * Wspólna lista potencjalnych kupców (bazowo 3 na turę + scouci kupców).
+ * Podczas boomu popytowego kupcy obniżają minimalne wymagania jakościowe o 1.
  */
 export function generateTradeBuyers(state: GameState): TradeBuyer[] {
   const goodsAct = getGoodsActivityId(state);
@@ -737,6 +776,8 @@ export function generateTradeBuyers(state: GameState): TradeBuyer[] {
   const tradeRecord = tradeData as unknown as Record<string, TradeDataJson>;
   const prodRecord = productionData as unknown as Record<string, TradeDataJson>;
   const maxBuyers = getMaxBuyersPerTurn(state);
+  const worldMods = getWorldModifiers(state);
+  const isDemandBoom = worldMods.demandMultiplier >= 1.4;
 
   const branchData = goodsAct.startsWith('prod_')
     ? (prodRecord[goodsAct] || tradeRecord[goodsAct] || prodRecord.default || tradeRecord.default || tradeRecord.handel_odziez)
@@ -757,7 +798,8 @@ export function generateTradeBuyers(state: GameState): TradeBuyer[] {
     });
 
     for (const buy of valid) {
-      const minQuality = buy.req?.minQuality ?? 1;
+      const rawMinQuality = buy.req?.minQuality ?? 1;
+      const minQuality = isDemandBoom ? Math.max(1, rawMinQuality - 1) : rawMinQuality;
       const baseBias =
         typeof buy.priceBias === 'number'
           ? buy.priceBias
@@ -793,6 +835,7 @@ export function generateTradeBuyers(state: GameState): TradeBuyer[] {
       let compMinQuality = 1;
       if (comp.reputation >= 75) compMinQuality = 7;
       else if (comp.reputation >= 50) compMinQuality = 4;
+      if (isDemandBoom) compMinQuality = Math.max(1, compMinQuality - 1);
 
       let compBias = 0.94 + (comp.condition / 100) * 0.24;
       if (comp.isAlliedWithPlayer) compBias *= 1.08;
@@ -857,6 +900,7 @@ export function estimateStoredTradeItem(
         demandPercent: Math.round(demandFactor * 100),
         marketUnitPrice,
         specialCategory: 'bialy_kruk',
+        isBanned: false,
       };
     }
 
@@ -867,6 +911,7 @@ export function estimateStoredTradeItem(
     if (def) {
       const special = specialMap.get(def.id) ?? def.alwaysSpecial ?? null;
       const demandFactor = getProductDemandFactor(state, def.id, special);
+      const banned = isProductBanned(state, def.id);
 
       const qRange = def.qualityRange ?? [def.quality ?? parsedQuality, def.quality ?? parsedQuality];
       const midQ = (qRange[0] + qRange[1]) / 2;
@@ -879,19 +924,23 @@ export function estimateStoredTradeItem(
       else if (special === 'deficytowy') specialSellMod = 1.42;
       else if (special === 'bialy_kruk') specialSellMod = 1.75;
 
+      // Zakazany towar: bez pleców w mafii sprzedaje się za ułamek ceny; w mafii daje premię czarnorynkową
+      const banMod = banned ? (state.ceo.inMafia ? 1.35 : 0.55) : 1.0;
+
       const marketUnitPrice = Math.max(
         5,
-        Math.round(def.basePrice * priceIndex * demandFactor * qualityScale * specialSellMod)
+        Math.round(def.basePrice * priceIndex * demandFactor * qualityScale * specialSellMod * banMod)
       );
 
       return {
         resId,
         productId: def.id,
-        name: def.name,
+        name: banned ? `${def.name} [ZAKAZANY]` : def.name,
         quality: parsedQuality,
         demandPercent: Math.round(demandFactor * 100),
         marketUnitPrice,
         specialCategory: special,
+        isBanned: banned,
       };
     }
 
@@ -903,6 +952,7 @@ export function estimateStoredTradeItem(
       demandPercent: 100,
       marketUnitPrice: Math.max(5, scaleByInflation(parsedQuality * 95 + 60, state)),
       specialCategory: null,
+      isBanned: isProductBanned(state, productId),
     };
   }
 
@@ -916,6 +966,7 @@ export function estimateStoredTradeItem(
     demandPercent: 100,
     marketUnitPrice: Math.max(5, scaleByInflation(quality * 95 + 60, state)),
     specialCategory: null,
+    isBanned: false,
   };
 }
 

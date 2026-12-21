@@ -13,13 +13,14 @@ import type {
   NewsItem,
   NewsChoice,
   EventEffects,
- } from './types';
+} from './types';
 import { makeRng } from './rng';
 import { recomputeReputation } from './reputation';
 import { formatCompanyName, getCompanyActivities } from './activityHelper';
 import { scaleByInflation } from './economy';
 import { formatMoney } from './currency';
 import { MAX_NEWS } from './constants';
+import { getWorldModifiers } from './worldEvents';
 import competitionData from '../data/competition.json';
 import competitionTextsData from '../data/competition_texts.json';
 import branchesData from '../data/branches.json';
@@ -337,7 +338,6 @@ function seedRelationsBetweenCompetitors(competitors: Competitor[], rng: Rng): v
       rng
     );
 
-    // 1–2 zgody
     const targetAllies = a.character === 'peaceful' ? 2 : 1;
     for (const b of others) {
       if (a.allies.length >= targetAllies) break;
@@ -347,7 +347,6 @@ function seedRelationsBetweenCompetitors(competitors: Competitor[], rng: Rng): v
       b.allies.push(a.id);
     }
 
-    // 1–2 kosy (agresywni chętniej mają kosy)
     const targetRivals = a.character === 'aggressive' ? 2 : a.character === 'neutral' ? 1 : 0;
     for (const b of others) {
       if (a.rivals.length >= targetRivals) break;
@@ -359,10 +358,6 @@ function seedRelationsBetweenCompetitors(competitors: Competitor[], rng: Rng): v
   }
 }
 
-/**
- * Generuje stałą ligę 20 firm na początek gry, z gwarancją minimum 3 firm
- * z każdej aktywnej branży gracza. Pozostałe szablony trafiają do rezerwy.
- */
 export function generateCompetitors(
   categoryOrList: string | string[],
   year: number,
@@ -394,7 +389,6 @@ export function generateCompetitors(
     }
   };
 
-  // Gwarancja min. 3 firm dla każdej branży gracza
   for (const cat of playerCats) {
     const alreadyInCat = chosen.filter((t) => {
       const cats = t.categories ?? TEMPLATE_DEFAULTS.categories;
@@ -410,7 +404,6 @@ export function generateCompetitors(
     }
   }
 
-  // Dopełnienie ligi do 20 firm z pozostałej puli startowej
   const remainingNeeded = Math.max(0, LEAGUE_TARGET_SIZE - chosen.length);
   pickFrom(eligibleTemplates, remainingNeeded);
 
@@ -423,10 +416,6 @@ export function generateCompetitors(
   return competitors;
 }
 
-/**
- * Upewnia się, że w lidze istnieją min. 3 aktywne firmy z każdej branży gracza.
- * NIE resetuje tabeli — dociąga brakujące firmy z rezerwy (np. po zmianie branży).
- */
 export function ensureBranchCompetitors(state: GameState, announce = false): void {
   if (!Array.isArray(state.competitors)) state.competitors = [];
   const playerCats = getPlayerCategories(state);
@@ -611,10 +600,6 @@ export function getPlayerAllies(state: GameState): Competitor[] {
   );
 }
 
-/**
- * Zniżka na zakupy towarów/surowców wynikająca z sojuszy (u sojuszników i ich zaprzyjaźnionych firm).
- * Zwraca ułamek z przedziału 0 .. 0.25.
- */
 export function getAllianceTradeDiscount(state: GameState): number {
   const allies = getPlayerAllies(state);
   if (allies.length === 0) return 0;
@@ -625,9 +610,8 @@ export function getAllianceTradeDiscount(state: GameState): number {
       .map((c) => [c.id, c])
   );
 
-  let discount = allies.length * 0.05; // 5% za każdego sojusznika
+  let discount = allies.length * 0.05;
 
-  // Dodatkowe 2% za unikalne zaprzyjaźnione firmy sojuszników
   const friendsOfAllies = new Set<string>();
   for (const a of allies) {
     for (const fId of a.allies ?? []) {
@@ -638,7 +622,6 @@ export function getAllianceTradeDiscount(state: GameState): number {
   }
   discount += Math.min(0.08, friendsOfAllies.size * 0.02);
 
-  // Parasol spółki-matki daje dodatkowy niewielki rabat
   if (state.company.parentCompanyId && activeById.has(state.company.parentCompanyId)) {
     discount += 0.03;
   }
@@ -703,7 +686,6 @@ export function getAcquisitionCost(
     };
   }
 
-  // Mnożnik ceny: wrogie przejęcie (zła opinia lub wojna) kosztuje więcej, firma w słabej kondycji mniej
   let mult = 1.15;
   if (comp.atWarWithPlayer || comp.opinionOfPlayer < 35) mult += 0.35;
   if (comp.isAlliedWithPlayer || comp.opinionOfPlayer >= 75) mult -= 0.15;
@@ -783,7 +765,6 @@ export function grantEquityToCompetitor(
   const holder = state.competitors.find((c) => c.id === holderId);
   if (holder) {
     holder.opinionOfPlayer = clamp(holder.opinionOfPlayer + 12);
-    // Jeśli trwała wojna z tą firmą, kończymy ją
     if (holder.atWarWithPlayer) {
       holder.atWarWithPlayer = false;
       state.activeWars = (state.activeWars ?? []).filter(
@@ -821,7 +802,6 @@ export function openWarInState(
   if (attackerId !== 'player' && (!attComp || attComp.status !== 'active')) return null;
   if (defenderId !== 'player' && (!defComp || defComp.status !== 'active')) return null;
 
-  // Zerwanie ewentualnych sojuszy / zgód między stronami
   if (attackerId === 'player' && defComp) {
     defComp.isAlliedWithPlayer = false;
     defComp.atWarWithPlayer = true;
@@ -837,7 +817,6 @@ export function openWarInState(
     if (!defComp.rivals.includes(attComp.id)) defComp.rivals.push(attComp.id);
   }
 
-  // Zbierz sojuszników obu stron
   const attackerAllies: string[] = [];
   const defenderAllies: string[] = [];
 
@@ -890,7 +869,6 @@ export function openWarInState(
 
   state.activeWars.push(war);
 
-  // Prasa + wezwania sojusznicze dla gracza
   const attName = attackerId === 'player' ? formatCompanyName(state.company) : attComp!.name;
   const defName = defenderId === 'player' ? formatCompanyName(state.company) : defComp!.name;
 
@@ -917,7 +895,6 @@ export function openWarInState(
       category: 'economy',
     });
 
-    // Jeśli jedna ze stron wojny AI-AI jest sojusznikiem gracza — wezwanie do wojny (obowiązek sojuszniczy)
     const alliedComp = attComp!.isAlliedWithPlayer
       ? attComp
       : defComp!.isAlliedWithPlayer
@@ -1015,6 +992,7 @@ export function interactWithCompetitor(
     const fx = INTERACTION_EFFECTS.positive;
     c.reputation = clamp(c.reputation + fx.competitorReputation);
     c.opinionOfPlayer = clamp(c.opinionOfPlayer + fx.competitorOpinion);
+    c.baseOpinion = clamp(c.baseOpinion + 2);
     rep.opiniaBranza = clamp(rep.opiniaBranza + fx.playerOpiniaBranza);
     logTurnAction(s, '🤝', 'Konkurencja', `Pozytywna interakcja z firmą: ${c.name}.`);
   } else {
@@ -1023,18 +1001,19 @@ export function interactWithCompetitor(
       const fx = INTERACTION_EFFECTS.negativeSuccess;
       c.reputation = clamp(c.reputation + fx.competitorReputation);
       c.opinionOfPlayer = clamp(c.opinionOfPlayer + fx.competitorOpinion);
+      c.baseOpinion = clamp(c.baseOpinion - 3);
       rep.opiniaBranza = clamp(rep.opiniaBranza + fx.playerOpiniaBranza);
       logTurnAction(s, '🎯', 'Konkurencja', `Skuteczna zagrywka przeciwko: ${c.name}.`);
     } else {
       const fx = INTERACTION_EFFECTS.negativeFail;
       c.reputation = clamp(c.reputation + fx.competitorReputation);
       c.opinionOfPlayer = clamp(c.opinionOfPlayer + fx.competitorOpinion);
+      c.baseOpinion = clamp(c.baseOpinion - 5);
       rep.opiniaBranza = clamp(rep.opiniaBranza + fx.playerOpiniaBranza);
       rep.opiniaPubliczna = clamp(rep.opiniaPubliczna + fx.playerOpiniaPubliczna);
       logTurnAction(s, '💥', 'Konkurencja', `Nieudana zagrywka przeciwko: ${c.name}.`);
     }
 
-    // Jeśli zrywasz dobre relacje agresywnemu rywalowi, może sam wywołać wojnę
     if (c.isAlliedWithPlayer && c.opinionOfPlayer < 45) {
       c.isAlliedWithPlayer = false;
     }
@@ -1055,7 +1034,6 @@ export function proposeAlliance(state: GameState, compId: string): GameState {
   if (!target || target.isAlliedWithPlayer || target.atWarWithPlayer) return state;
   if (target.opinionOfPlayer < 65) return state;
 
-  // Spółka-matka blokuje sojusze ze swoimi kosami
   const parentInfo = getPlayerParentInfo(state);
   if (parentInfo && parentInfo.parent.rivals.includes(target.id)) return state;
 
@@ -1081,6 +1059,7 @@ export function breakAlliance(state: GameState, compId: string): GameState {
   const c = s.competitors.find((x) => x.id === compId)!;
   c.isAlliedWithPlayer = false;
   c.opinionOfPlayer = clamp(c.opinionOfPlayer - 25);
+  c.baseOpinion = clamp(c.baseOpinion - 8);
   s.company.reputation.opiniaBranza = clamp(s.company.reputation.opiniaBranza - 8);
   s.company.reputation = recomputeReputation(s);
 
@@ -1105,7 +1084,7 @@ export function takeAllyLoan(state: GameState, compId: string, amount: number): 
     source: 'sojusznik',
     principal: finalAmount,
     remaining: finalAmount,
-    interestRate: 0.015, // preferencyjna stopa u sojusznika
+    interestRate: 0.015,
     quartersLeft: 12,
     lenderId: ally.id,
   });
@@ -1128,7 +1107,6 @@ export function declareWar(state: GameState, compId: string): GameState {
   );
   if (!target || target.atWarWithPlayer) return state;
 
-  // Spółka-matka zabrania ataku na siebie lub swoich sojuszników
   const parentInfo = getPlayerParentInfo(state);
   if (
     parentInfo &&
@@ -1144,14 +1122,12 @@ export function declareWar(state: GameState, compId: string): GameState {
   openWarInState(s, 'player', compId, wasAllied);
 
   if (wasAllied) {
-    // Kara za wbicie noża w plecy sojusznikowi
     s.company.reputation.opiniaBranza = clamp(s.company.reputation.opiniaBranza - 15);
     s.company.reputation.opiniaPubliczna = clamp(s.company.reputation.opiniaPubliczna - 6);
   } else {
     s.company.reputation.opiniaBranza = clamp(s.company.reputation.opiniaBranza - 4);
   }
 
-  // Sojusznicy zaatakowanej firmy patrzą krzywo; jej kosy lekko przychylniej
   for (const other of s.competitors) {
     if (other.status !== 'active' || other.id === compId) continue;
     if (c.allies.includes(other.id)) {
@@ -1192,7 +1168,6 @@ export function performWarAction(
   s.company.finances.stanKonta -= cost;
   s.company.finances.wydatki.inne += cost;
 
-  // Przesunięcie paska wojny w stronę gracza (+), skalowane lekko różnicą rozmiaru
   const sizeDiff = SIZE_ORDER.indexOf(s.company.size) - SIZE_ORDER.indexOf(enemy.size);
   const sizeMod = clamp(1 + sizeDiff * 0.08, 0.7, 1.35);
   const gain = Math.round(action.warScoreGain * sizeMod);
@@ -1219,7 +1194,6 @@ export function performWarAction(
     `Akcja wojenna przeciwko ${enemy.name}: ${action.label} (${formatMoney(cost, s)}, przewaga +${gain}).`
   );
 
-  // Natychmiastowe zwycięstwo przy dobiciu paska do +100
   if (sWar.warScore >= 100) {
     finalizePlayerWarVictory(s, sWar, enemy);
   }
@@ -1270,10 +1244,6 @@ function finalizePlayerWarVictory(state: GameState, war: ActiveWar, loser: Compe
   state.company.reputation = recomputeReputation(state);
 }
 
-/**
- * Gracz wybiera warunki po wygranej wojnie (może łączyć kary, np. kontrybucja + danina + uzależnienie,
- * albo przejąć firmę z wyborem jej losu).
- */
 export function resolvePlayerWarVictory(
   state: GameState,
   warId: string,
@@ -1366,7 +1336,6 @@ function finalizePlayerWarDefeat(
     Math.round(playerCashRef * 0.25)
   );
 
-  // 1. Sprawdzenie 15% szans na próbę przejęcia przez zwycięzcę
   const takeoverRoll = rng.next();
   const effectiveTakeoverChance =
     winner.character === 'aggressive'
@@ -1384,7 +1353,6 @@ function finalizePlayerWarDefeat(
       return;
     }
 
-    // Zamiast nagłego Game Over — pełna zależność ("prezes na smyczy")
     grantEquityToCompetitor(state, winner.id, 55, 0);
     pushNews(state, {
       id: `war_defeat_takeover_${war.id}`,
@@ -1398,7 +1366,6 @@ function finalizePlayerWarDefeat(
     return;
   }
 
-  // 2. Szansa, że AI zostawi wybór kary pokonanemu graczowi (zależna od charakteru)
   const letPlayerChooseChance =
     winner.character === 'peaceful' ? 0.65 : winner.character === 'neutral' ? 0.35 : 0.1;
 
@@ -1456,7 +1423,6 @@ function finalizePlayerWarDefeat(
     return;
   }
 
-  // 3. Zwycięzca sam narzuca karę (agresywny często łączy kilka kar naraz)
   const appliedOutcomes: string[] = [];
 
   if (winner.character === 'aggressive') {
@@ -1532,7 +1498,6 @@ function executeCompetitorAcquisition(
   target.isAlliedWithPlayer = false;
   target.atWarWithPlayer = false;
 
-  // Usuń powiązane wojny i relacje
   state.activeWars = (state.activeWars ?? []).filter(
     (w) => w.attackerId !== target.id && w.defenderId !== target.id
   );
@@ -1551,7 +1516,6 @@ function executeCompetitorAcquisition(
     state.company.finances.wplywy.splatyZobowiazan += recovered;
     target.subsidiaryIncome = 0;
   } else {
-    // Spółka zależna dająca stały dochód pasywny
     target.dependentOn = 'player';
     target.subsidiaryIncome = Math.max(
       scaleByInflation(6_000, state),
@@ -1559,7 +1523,6 @@ function executeCompetitorAcquisition(
     );
   }
 
-  // Gdy przejmujesz firmę, która wcześniej miała Twoje udziały — odzyskujesz je
   if (Array.isArray(state.company.externalEquity)) {
     state.company.externalEquity = state.company.externalEquity.filter(
       (e) => e.holderId !== target.id
@@ -1665,16 +1628,19 @@ export function requestParentBailout(state: GameState): GameState {
 }
 
 // ============================================================================
-// SYMULACJA TURY KONKURENCJI (STATYSTYKI, WOJNY, ZDRADY, DANINY, ZADANIA CENTRALI)
+// SYMULACJA TURY KONKURENCJI (STATYSTYKI, TARCIE, WOJNY, ZDRADY, ULTIMATUM)
 // ============================================================================
 
-function evolveCompetitor(c: Competitor, rng: Rng): void {
+function evolveCompetitor(c: Competitor, rng: Rng, demandMultiplier: number): void {
   const before = { value: c.value, reputation: c.reputation, condition: c.condition };
+
+  const marketNudge = demandMultiplier <= 0.65 ? -3 : demandMultiplier >= 1.4 ? 2 : 0;
 
   c.condition = clamp(
     c.condition +
       (c.baseCondition - c.condition) * TUNING.conditionPull +
-      rng.int(-TUNING.conditionNoise, TUNING.conditionNoise),
+      rng.int(-TUNING.conditionNoise, TUNING.conditionNoise) +
+      marketNudge,
   );
   c.reputation = clamp(
     c.reputation +
@@ -1707,8 +1673,43 @@ function evolveCompetitor(c: Competitor, rng: Rng): void {
   };
 }
 
+/**
+ * Zawiść rynkowa i tarcie w tabeli: firmy z Twojej branży oraz bezpośredni sąsiedzi
+ * w rankingu (±3 miejsca) naturalnie zaczynają traktować Cię jak zagrożenie.
+ */
+function applyMarketFriction(state: GameState, rng: Rng): void {
+  const rows = computeRanking(state);
+  const playerRow = rows.find((r) => r.isPlayer);
+  if (!playerRow) return;
+
+  const prevRank = state.playerPrev?.rank ?? null;
+  const playerRose = prevRank !== null && playerRow.rank < prevRank;
+  const neighborIds = new Set(
+    rows
+      .filter((r) => !r.isPlayer && Math.abs(r.rank - playerRow.rank) <= 3)
+      .map((r) => r.id)
+  );
+
+  for (const c of state.competitors) {
+    if (c.status !== 'active') continue;
+    if (c.isAlliedWithPlayer || c.atWarWithPlayer) continue;
+    if (c.id === state.company.parentCompanyId) continue;
+
+    const isNeighbor = neighborIds.has(c.id);
+    const sameBranch = isInPlayerBranch(state, c);
+
+    if (c.character === 'aggressive' && (isNeighbor || sameBranch)) {
+      const drop = rng.int(4, 6);
+      c.opinionOfPlayer = clamp(c.opinionOfPlayer - drop);
+      c.baseOpinion = Math.max(15, c.baseOpinion - 1);
+    } else if (c.character === 'neutral' && isNeighbor && playerRose) {
+      c.opinionOfPlayer = clamp(c.opinionOfPlayer - 2);
+      c.baseOpinion = Math.max(25, c.baseOpinion - 1);
+    }
+  }
+}
+
 function tickTributesAndSubsidiaries(state: GameState): void {
-  // 1. Pasywny dochód z przejętych spółek zależnych gracza
   let subsidiaryTotal = 0;
   for (const c of state.competitors) {
     if (c.dependentOn === 'player' && (c.subsidiaryIncome ?? 0) > 0) {
@@ -1722,7 +1723,6 @@ function tickTributesAndSubsidiaries(state: GameState): void {
     state.company.finances.wplywy.dochodPasywny += subsidiaryTotal;
   }
 
-  // 2. Dywidenda dla spółek posiadających udziały gracza (procent od bieżącego przychodu z działalności)
   const stakes = state.company.externalEquity ?? [];
   if (stakes.length > 0 && state.company.finances.wplywy.przychodyZDzialalnosci > 0) {
     const netProfitBase = Math.max(
@@ -1747,7 +1747,6 @@ function tickTributesAndSubsidiaries(state: GameState): void {
     }
   }
 
-  // 3. Aktywne daniny kwartalne
   const remainingTributes = [];
   for (const t of state.tributes ?? []) {
     if (t.quartersLeft <= 0) continue;
@@ -1778,7 +1777,6 @@ function tickActiveWars(state: GameState, rng: Rng): void {
   const wars = [...(state.activeWars ?? [])];
 
   for (const war of wars) {
-    // Wyczyść listę użytych akcji w nowej turze
     war.actionsUsedThisTurn = [];
 
     const isPlayerInvolved = war.attackerId === 'player' || war.defenderId === 'player';
@@ -1792,13 +1790,11 @@ function tickActiveWars(state: GameState, rng: Rng): void {
         continue;
       }
 
-      // Siła ruchu AI wroga (zależna od charakteru, rozmiaru i kondycji)
       const charAggro =
         enemy.character === 'aggressive' ? 1.35 : enemy.character === 'neutral' ? 1.0 : 0.7;
       const sizePower = (SIZE_ORDER.indexOf(enemy.size) + 1) * 3;
       const aiPush = Math.round((sizePower + rng.int(3, 10)) * charAggro * (enemy.condition / 60));
 
-      // Wsparcie sojuszników gracza vs sojuszników wroga
       const playerAllies = war.attackerId === 'player' ? war.attackerAllies : war.defenderAllies;
       const enemyAllies = war.attackerId === 'player' ? war.defenderAllies : war.attackerAllies;
 
@@ -1814,7 +1810,6 @@ function tickActiveWars(state: GameState, rng: Rng): void {
 
       war.warScore = clamp(war.warScore - aiPush + allyDelta, -100, 100);
 
-      // Odwet AI w reputację gracza (agresywny uderza częściej)
       const hitChance =
         enemy.character === 'aggressive' ? 0.45 : enemy.character === 'neutral' ? 0.25 : 0.1;
       if (rng.next() < hitChance) {
@@ -1829,7 +1824,6 @@ function tickActiveWars(state: GameState, rng: Rng): void {
         finalizePlayerWarDefeat(state, war, enemy, rng);
       }
     } else {
-      // Wojna AI vs AI w tle
       const att = state.competitors.find((c) => c.id === war.attackerId && c.status === 'active');
       const def = state.competitors.find((c) => c.id === war.defenderId && c.status === 'active');
 
@@ -1907,19 +1901,105 @@ function tickActiveWars(state: GameState, rng: Rng): void {
   }
 }
 
+function sendWarUltimatum(state: GameState, aggressor: Competitor, rng: Rng): void {
+  const playerVal = computePlayerValue(state);
+  const totalExternal = (state.company.externalEquity ?? []).reduce((s, e) => s + e.percent, 0);
+  const canDemandEquity = aggressor.value > playerVal * 1.4 && totalExternal <= 80;
+
+  const cashDemand = Math.max(
+    scaleByInflation(25_000, state),
+    Math.round(Math.max(0, state.company.finances.stanKonta) * 0.15)
+  );
+
+  if (canDemandEquity && rng.next() < 0.45) {
+    pushActionNews(state, {
+      id: `war_ultimatum_${aggressor.id}_${state.turn}`,
+      turn: state.turn,
+      year: state.year,
+      quarter: state.quarter,
+      headline: `⚠️ Ultimatum od ${aggressor.name}: oddaj 15% udziałów albo wojna!`,
+      body: `Prezes ${aggressor.name} przysłał pismo z bezczelnym żądaniem: „Zbyt szybko rośniesz na naszym podwórku. Przekaż nam 15% udziałów na znak dobrej woli, inaczej od przyszłego kwartału idziemy na noże.”`,
+      category: 'economy',
+      expiresAtTurn: state.turn + 2,
+      choices: [
+        {
+          id: 'cede_equity',
+          label: 'Ustępuję — oddaję 15% udziałów za pokój',
+          description: `Unikasz wojny, ale ${aggressor.name} wchodzi do Twojego akcjonariatu (-5 opinia w branży).`,
+          effects: {
+            sellEquityTo: { holderId: aggressor.id, percent: 15, cashReceived: 0 },
+            reputation: { opiniaBranza: -5 },
+          },
+        },
+        {
+          id: 'defy_war',
+          label: 'Niech spadają — przyjmuję wojnę!',
+          description: 'Zyskujesz szacunek w branży (+4), ale natychmiast rusza wojna biznesowa.',
+          effects: {
+            startWarWith: aggressor.id,
+            reputation: { opiniaBranza: 4 },
+          },
+        },
+      ],
+      onExpireEffects: {
+        startWarWith: aggressor.id,
+        reputation: { opiniaBranza: -4 },
+      },
+    });
+    return;
+  }
+
+  pushActionNews(state, {
+    id: `war_ultimatum_${aggressor.id}_${state.turn}`,
+    turn: state.turn,
+    year: state.year,
+    quarter: state.quarter,
+    headline: `⚠️ Ultimatum od ${aggressor.name}: zapłać albo idziemy na wojnę!`,
+    body: `Przedstawiciele ${aggressor.name} stawiają sprawę jasno: „Wchodzisz nam w szkodę. Wpłać ${formatMoney(cashDemand, state)} rekompensaty i ustąp z naszego rewiru, albo zaczynamy otwartą wojnę biznesową.”`,
+    category: 'economy',
+    expiresAtTurn: state.turn + 2,
+    choices: [
+      {
+        id: 'pay_extortion',
+        label: `Zapłać ${formatMoney(cashDemand, state)} za spokój`,
+        description: 'Boli w kieszeni i psuje opinię w branży (-5), ale unikasz wojny.',
+        effects: {
+          payReparationsTo: { compId: aggressor.id, amount: cashDemand },
+          reputation: { opiniaBranza: -5 },
+        },
+      },
+      {
+        id: 'defy_war',
+        label: 'Ani grosza — idziemy na wojnę!',
+        description: 'Stawiasz się (+4 opinia w branży) i rozpoczynasz otwartą wojnę biznesową.',
+        effects: {
+          startWarWith: aggressor.id,
+          reputation: { opiniaBranza: 4 },
+        },
+      },
+    ],
+    onExpireEffects: {
+      startWarWith: aggressor.id,
+      reputation: { opiniaBranza: -4 },
+    },
+  });
+}
+
 function tickAiDiplomacyAndBetrayals(state: GameState, rng: Rng): void {
   const active = state.competitors.filter((c) => c.status === 'active');
   if (active.length < 2) return;
 
-  // Limit równoczesnych wojen AI-AI, żeby nie zalać prasy
+  const worldMods = getWorldModifiers(state);
+  const aiAggroMult = worldMods.aiAggressionMultiplier;
+
   const aiWarCount = (state.activeWars ?? []).filter(
     (w) => w.attackerId !== 'player' && w.defenderId !== 'player'
   ).length;
 
-  // 1. Nagła zdrada (zgoda/sojusz z graczem -> wojna) zależna od charakteru
+  // 1. Nagła zdrada sojusznika gracza (skalowana globalną agresją AI)
   for (const c of active) {
     if (!c.isAlliedWithPlayer || c.atWarWithPlayer) continue;
-    const betrayalChance =
+    const baseBetrayal =
       c.character === 'aggressive'
         ? 0.06
         : c.character === 'neutral'
@@ -1928,20 +2008,19 @@ function tickAiDiplomacyAndBetrayals(state: GameState, rng: Rng): void {
             : 0.008
           : 0.002;
 
-    if (rng.next() < betrayalChance) {
+    if (rng.next() < Math.min(0.25, baseBetrayal * aiAggroMult)) {
       openWarInState(state, c.id, 'player', true);
       break;
     }
   }
 
-  // 2. Wojna AI vs AI lub nagły rozłam zgody między firmami AI
-  if (aiWarCount < 2 && rng.next() < 0.22) {
+  // 2. Wojny AI vs AI w tle (do 4 naraz, wyższa dynamika ligi)
+  if (aiWarCount < 4 && rng.next() < Math.min(0.75, 0.40 * aiAggroMult)) {
     const initiator = active[rng.int(0, active.length - 1)];
     const warDesire =
-      initiator.character === 'aggressive' ? 0.75 : initiator.character === 'neutral' ? 0.35 : 0.08;
+      initiator.character === 'aggressive' ? 0.85 : initiator.character === 'neutral' ? 0.45 : 0.12;
 
     if (rng.next() < warDesire) {
-      // Najpierw sprawdź kosy, a z mniejszą szansą nagłą zdradę zgody
       const activeRivals = initiator.rivals
         .map((id) => active.find((x) => x.id === id))
         .filter((x): x is Competitor => Boolean(x));
@@ -1959,33 +2038,66 @@ function tickAiDiplomacyAndBetrayals(state: GameState, rng: Rng): void {
     }
   }
 
-  // 3. Agresywna firma ze słabą opinią o graczu może sama wypowiedzieć wojnę graczowi
+  // 3. Agresywne uderzenia i ultimatum wymierzone w gracza
   const playerWarCount = (state.activeWars ?? []).filter(
     (w) => w.attackerId === 'player' || w.defenderId === 'player'
   ).length;
-  if (playerWarCount < 2 && state.turn >= 4) {
-    const hostile = active.filter(
-      (c) =>
-        !c.atWarWithPlayer &&
-        !c.isAlliedWithPlayer &&
-        c.id !== state.company.parentCompanyId &&
-        c.opinionOfPlayer < 30
-    );
+  if (playerWarCount < 2 && state.turn >= 3) {
+    const hostile = active.filter((c) => {
+      if (c.atWarWithPlayer || c.isAlliedWithPlayer) return false;
+      if (c.id === state.company.parentCompanyId) return false;
+      if (c.character === 'aggressive') return c.opinionOfPlayer < 52;
+      if (c.character === 'neutral') return c.opinionOfPlayer < 35;
+      return c.opinionOfPlayer < 18;
+    });
+
     if (hostile.length > 0) {
-      const candidate = hostile[rng.int(0, hostile.length - 1)];
-      const chance =
-        candidate.character === 'aggressive' ? 0.22 : candidate.character === 'neutral' ? 0.08 : 0.01;
-      if (rng.next() < chance) {
-        openWarInState(state, candidate.id, 'player', false);
-        pushNews(state, {
-          id: `ai_declares_player_${candidate.id}_${state.turn}`,
-          turn: state.turn,
-          year: state.year,
-          quarter: state.quarter,
-          headline: `${candidate.name} wypowiada Ci wojnę biznesową!`,
-          body: `Narastający konflikt z firmą ${candidate.name} przerodził się w otwartą wojnę.`,
-          category: 'economy',
-        });
+      const weightedHostile = hostile.map((c) => ({
+        comp: c,
+        weight:
+          (c.character === 'aggressive' ? 5 : c.character === 'neutral' ? 2 : 1) +
+          (isInPlayerBranch(state, c) ? 2 : 0) +
+          (c.opinionOfPlayer < 30 ? 3 : 0),
+      }));
+      const candidate = rng.weighted(weightedHostile).comp;
+
+      let baseChance =
+        candidate.character === 'aggressive'
+          ? candidate.opinionOfPlayer < 35
+            ? 0.35
+            : 0.16
+          : candidate.character === 'neutral'
+            ? 0.10
+            : 0.02;
+
+      // Drapieżne AI wyczuwa krew w trakcie kryzysu, słabej kondycji lub innej wojny gracza
+      const playerVulnerable =
+        (state.profitabilityScore ?? 50) < 50 ||
+        worldMods.demandMultiplier < 0.7 ||
+        playerWarCount === 1;
+      if (playerVulnerable && candidate.character !== 'peaceful') {
+        baseChance += 0.15;
+      }
+
+      if (rng.next() < Math.min(0.85, baseChance * aiAggroMult)) {
+        const hasPendingUltimatum = state.news.some(
+          (n) => n.id.startsWith(`war_ultimatum_${candidate.id}_`) && !n.resolved
+        );
+
+        if (!hasPendingUltimatum && state.turn >= 4 && rng.next() < 0.5) {
+          sendWarUltimatum(state, candidate, rng);
+        } else {
+          openWarInState(state, candidate.id, 'player', false);
+          pushNews(state, {
+            id: `ai_declares_player_${candidate.id}_${state.turn}`,
+            turn: state.turn,
+            year: state.year,
+            quarter: state.quarter,
+            headline: `⚔️ ${candidate.name} wypowiada Ci wojnę biznesową!`,
+            body: `Narastający konflikt z firmą ${candidate.name} przerodził się w otwartą wojnę. Wejdź na profil rywala w Rankingach, aby odpowiedzieć ciosami.`,
+            category: 'economy',
+          });
+        }
       }
     }
   }
@@ -2000,7 +2112,6 @@ function tickParentCompanyTasks(state: GameState, rng: Rng): void {
   );
   if (hasPendingTask) return;
 
-  // Częstsze zadania przy pakiecie kontrolnym >50%
   const chance = parentInfo.isControlling ? 0.42 : 0.22;
   if (rng.next() > chance) return;
 
@@ -2049,13 +2160,11 @@ const TAKEOVER_OFFER_COOLDOWN = 5;
 function tickTakeoverOfferToPlayer(state: GameState, rng: Rng): void {
   if (state.turn < 3) return;
 
-  // Bezpiecznik 1: brak ofert przejęcia, gdy gracz już toczy wojnę
   const playerAtWar = (state.activeWars ?? []).some(
     (w) => w.attackerId === 'player' || w.defenderId === 'player'
   );
   if (playerAtWar) return;
 
-  // Bezpiecznik 2: brak nierozwiązanej oferty i min. 5 tur przerwy od poprzedniej
   const lastOffer = state.news.find((n) => n.id.startsWith('takeover_offer_'));
   if (
     lastOffer &&
@@ -2071,7 +2180,6 @@ function tickTakeoverOfferToPlayer(state: GameState, rng: Rng): void {
   const negativeCash = state.company.finances.stanKonta < 0;
   if (!negativeCash && cond >= 45) return;
 
-  // Im gorsza kondycja, tym częściej rywale wyczuwają okazję (12% .. 60%)
   const rawSeverity = clamp((45 - cond) / 45, 0, 1);
   const severity = negativeCash ? Math.max(rawSeverity, 0.55) : rawSeverity;
   const offerChance = 0.12 + severity * 0.48;
@@ -2091,7 +2199,6 @@ function tickTakeoverOfferToPlayer(state: GameState, rng: Rng): void {
 
   if (candidates.length === 0) return;
 
-  // Wyrównane wagi (agresywny 4 : neutralny 3 : pokojowy 2, +1 za tę samą branżę)
   const weightedPool = candidates.map((c) => ({
     comp: c,
     weight:
@@ -2100,7 +2207,6 @@ function tickTakeoverOfferToPlayer(state: GameState, rng: Rng): void {
   }));
   const suitor = rng.weighted(weightedPool).comp;
 
-  // Wycena spada wraz z kondycją (0.55x przy 0% .. 1.0x przy 45%) i zależy od charakteru
   const condFactor = 0.55 + (clamp(cond, 0, 45) / 45) * 0.45;
   const charMult = suitor.isAlliedWithPlayer
     ? 1.2
@@ -2123,7 +2229,6 @@ function tickTakeoverOfferToPlayer(state: GameState, rng: Rng): void {
     Math.round(scaleByInflation(140_000, state) * (bigPct / 51) * condFactor * charMult)
   );
 
-  // Skutek odmowy zależny od charakteru firmy
   const isParent = state.company.parentCompanyId === suitor.id;
   let declineDescription = 'Zachowujesz niezależność.';
   let declineEffects: EventEffects = {};
@@ -2219,11 +2324,9 @@ function tickTakeoverOfferToPlayer(state: GameState, rng: Rng): void {
     choices,
     onExpireEffects: expireEffects,
   });
-
 }
 
 function tickBankruptciesAndEntrants(state: GameState, rng: Rng): void {
-  // 1. Bankructwa bardzo słabych firm AI
   for (const c of state.competitors) {
     if (c.status !== 'active') continue;
     if (c.condition <= 8 && rng.next() < 0.28) {
@@ -2231,7 +2334,6 @@ function tickBankruptciesAndEntrants(state: GameState, rng: Rng): void {
       c.isAlliedWithPlayer = false;
       c.atWarWithPlayer = false;
 
-      // Jeśli zbankrutowała spółka-matka gracza — udziały wracają do gracza!
       if (Array.isArray(state.company.externalEquity)) {
         state.company.externalEquity = state.company.externalEquity.filter(
           (e) => e.holderId !== c.id
@@ -2256,7 +2358,6 @@ function tickBankruptciesAndEntrants(state: GameState, rng: Rng): void {
     }
   }
 
-  // 2. Wejście nowych firm zaplanowanych na ten rok (startYear > 1989)
   const existingIds = new Set(state.competitors.map((c) => c.id));
   const timedEntrants = TEMPLATES.filter(
     (t) =>
@@ -2285,7 +2386,6 @@ function tickBankruptciesAndEntrants(state: GameState, rng: Rng): void {
     }
   }
 
-  // 3. Uzupełnienie ligi z rezerwy, jeśli aktywnych firm jest mniej niż 20
   const activeCount = state.competitors.filter((c) => c.status === 'active').length;
   if (activeCount < LEAGUE_TARGET_SIZE) {
     const reserve = shuffle(
@@ -2302,7 +2402,6 @@ function tickBankruptciesAndEntrants(state: GameState, rng: Rng): void {
     }
   }
 
-  // 4. Gwarancja min. 3 aktywnych firm z branży gracza
   ensureBranchCompetitors(state, true);
 }
 
@@ -2315,11 +2414,13 @@ export function tickCompetitors(s: GameState, step = 0): GameState {
   }
 
   const rng = makeRng(`${s.seed}:competition`, s.turn * 10 + step);
+  const worldMods = getWorldModifiers(s);
 
   for (const c of s.competitors) {
-    if (c.status === 'active') evolveCompetitor(c, rng);
+    if (c.status === 'active') evolveCompetitor(c, rng, worldMods.demandMultiplier);
   }
 
+  applyMarketFriction(s, rng);
   tickTributesAndSubsidiaries(s);
   tickActiveWars(s, rng);
   if (s.gameOver) return s;

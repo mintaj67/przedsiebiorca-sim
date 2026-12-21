@@ -1,94 +1,1332 @@
 {
   "ingredients": [
     {
-      "id": "ing_odpady",
-      "name": "Surowce z odzysku",
-      "desc": "Najtańsze składniki z demobilu i skupów. Niski koszt, ale słabsza jakość końcowa.",
-      "quality": 2,
-      "unitCost": 40,
-      "baseWholesalePrice": 95,
+      "id": "ing_azbest_wlokno",
+      "name": "Lorem ipsum (Azbest 1)",
+      "desc": "Lorem ipsum dolor sit amet, consectetur adipiscing elit.",
+      "role": "main",
+      "activities": ["prod_azbest"],
+      "quality": 4,
+      "qualityRange": [2, 7],
+      "unitCost": 65,
+      "baseWholesalePrice": 175,
       "req": {}
     },
     {
-      "id": "ing_pgr_surplus",
-      "name": "Nadwyżki z byłych PGR",
-      "desc": "Surowce przejęte po upadających gospodarstwach. Tania baza do szybkiego przerobu.",
-      "quality": 3,
-      "unitCost": 60,
-      "baseWholesalePrice": 140,
-      "req": {}
-    },
-    {
-      "id": "ing_krajowe",
-      "name": "Składniki krajowe",
-      "desc": "Standardowe komponenty z polskich zakładów. Stabilny stosunek ceny do jakości.",
+      "id": "ing_azbest_cement",
+      "name": "Lorem ipsum (Azbest 2)",
+      "desc": "Lorem ipsum dolor sit amet, consectetur adipiscing elit.",
+      "role": "main",
+      "activities": ["prod_azbest"],
       "quality": 5,
-      "unitCost": 110,
+      "qualityRange": [3, 8],
+      "unitCost": 80,
+      "baseWholesalePrice": 210,
+      "req": {}
+    },
+    {
+      "id": "ing_azbest_mielony",
+      "name": "Lorem ipsum (Azbest 3)",
+      "desc": "Lorem ipsum dolor sit amet, consectetur adipiscing elit.",
+      "role": "main",
+      "activities": ["prod_azbest"],
+      "quality": 6,
+      "qualityRange": [3, 8],
+      "unitCost": 95,
+      "baseWholesalePrice": 255,
+      "req": {}
+    },
+    {
+      "id": "ing_azbest_dlugi",
+      "name": "Lorem ipsum (Azbest 4)",
+      "desc": "Lorem ipsum dolor sit amet, consectetur adipiscing elit.",
+      "role": "main",
+      "activities": ["prod_azbest"],
+      "quality": 7,
+      "qualityRange": [5, 9],
+      "unitCost": 135,
+      "baseWholesalePrice": 360,
+      "req": { "minRepBranza": 30 }
+    },
+    {
+      "id": "ing_azbest_szklo",
+      "name": "Lorem ipsum (Azbest 5)",
+      "desc": "Lorem ipsum dolor sit amet, consectetur adipiscing elit.",
+      "role": "main",
+      "activities": ["prod_azbest"],
+      "quality": 7,
+      "qualityRange": [4, 9],
+      "unitCost": 120,
+      "baseWholesalePrice": 320,
+      "req": {}
+    },
+    {
+      "id": "ing_azbest_zywica",
+      "name": "Lorem ipsum (Azbest 6)",
+      "desc": "Lorem ipsum dolor sit amet, consectetur adipiscing elit.",
+      "role": "main",
+      "activities": ["prod_azbest"],
+      "quality": 8,
+      "qualityRange": [5, 10],
+      "unitCost": 150,
+      "baseWholesalePrice": 400,
+      "req": { "minRepBranza": 35 }
+    },
+
+    {
+      "id": "ing_poliester_pet",
+      "name": "Lorem ipsum (Poliester 1)",
+      "desc": "Lorem ipsum dolor sit amet, consectetur adipiscing elit.",
+      "role": "main",
+      "activities": ["prod_poliester"],
+      "quality": 4,
+      "qualityRange": [2, 7],
+      "unitCost": 60,
+      "baseWholesalePrice": 165,
+      "req": {}
+    },
+    {
+      "id": "ing_poliester_przedza",
+      "name": "Lorem ipsum (Poliester 2)",
+      "desc": "Lorem ipsum dolor sit amet, consectetur adipiscing elit.",
+      "role": "main",
+      "activities": ["prod_poliester"],
+      "quality": 5,
+      "qualityRange": [3, 8],
+      "unitCost": 90,
       "baseWholesalePrice": 240,
       "req": {}
     },
     {
-      "id": "ing_komis_przemyslowy",
-      "name": "Towar z komisów przemysłowych",
-      "desc": "Niesprzedane partie z państwowych magazynów. Przyzwoita jakość w rozsądnej cenie.",
-      "quality": 6,
-      "unitCost": 165,
-      "baseWholesalePrice": 360,
+      "id": "ing_poliester_barwnik",
+      "name": "Lorem ipsum (Poliester 3)",
+      "desc": "Lorem ipsum dolor sit amet, consectetur adipiscing elit.",
+      "role": "main",
+      "activities": ["prod_poliester"],
+      "quality": 5,
+      "qualityRange": [3, 8],
+      "unitCost": 75,
+      "baseWholesalePrice": 200,
       "req": {}
     },
     {
-      "id": "ing_lepsze",
-      "name": "Wyselekcjonowane półprodukty",
-      "desc": "Sprawdzeni dostawcy przemysłowi. Wyższa cena zbytu i lepsza renoma wyrobów.",
+      "id": "ing_poliester_czesane",
+      "name": "Lorem ipsum (Poliester 4)",
+      "desc": "Lorem ipsum dolor sit amet, consectetur adipiscing elit.",
+      "role": "main",
+      "activities": ["prod_poliester"],
       "quality": 7,
-      "unitCost": 240,
-      "baseWholesalePrice": 520,
-      "req": { "minRepBranza": 35 }
-    },
-    {
-      "id": "ing_polonia_zagraniczna",
-      "name": "Dostawy od Polonii",
-      "desc": "Półprodukty sprowadzane przez znajomych z zagranicy. Dobra jakość poza zwykłym obiegiem.",
-      "quality": 7,
-      "unitCost": 280,
-      "baseWholesalePrice": 610,
+      "qualityRange": [5, 9],
+      "unitCost": 140,
+      "baseWholesalePrice": 370,
       "req": { "minRepBranza": 30 }
     },
     {
-      "id": "ing_specjalne_strefa",
-      "name": "Komponenty ze strefy mroku",
-      "desc": "Towar bez zbędnych pytań i papierologii. Wysoka marża, ale wymaga zaufania półświatka.",
-      "quality": 8,
-      "unitCost": 330,
-      "baseWholesalePrice": 740,
-      "req": { "minRepMafia": 50 }
-    },
-    {
-      "id": "ing_import",
-      "name": "Importowane komponenty (Zachód)",
-      "desc": "Najwyższa klasa surowców zza zachodniej granicy. Maksymalna marża hurtowa i detaliczna.",
-      "quality": 9,
-      "unitCost": 480,
-      "baseWholesalePrice": 1050,
-      "req": { "minRepBranza": 55 }
-    },
-    {
-      "id": "ing_eksport_premium",
-      "name": "Komponenty eksportowe klasy A",
-      "desc": "Wyselekcjonowane materiały pod wymagające rynki. Wysoka cena zbytu dla doświadczonych firm.",
-      "quality": 9,
-      "unitCost": 540,
-      "baseWholesalePrice": 1190,
-      "req": { "minRepBranza": 65 }
-    },
-    {
-      "id": "ing_lorem_proto",
-      "name": "Partia eksperymentalna (Lorem ipsum)",
-      "desc": "Lorem ipsum dolor sit amet, consectetur adipiscing elit. Sed do eiusmod tempor.",
-      "quality": 6,
-      "unitCost": 190,
-      "baseWholesalePrice": 420,
+      "id": "ing_poliester_nici",
+      "name": "Lorem ipsum (Poliester 5)",
+      "desc": "Lorem ipsum dolor sit amet, consectetur adipiscing elit.",
+      "role": "main",
+      "activities": ["prod_poliester"],
+      "quality": 7,
+      "qualityRange": [4, 9],
+      "unitCost": 115,
+      "baseWholesalePrice": 305,
       "req": {}
+    },
+    {
+      "id": "ing_poliester_usztywniacz",
+      "name": "Lorem ipsum (Poliester 6)",
+      "desc": "Lorem ipsum dolor sit amet, consectetur adipiscing elit.",
+      "role": "main",
+      "activities": ["prod_poliester"],
+      "quality": 8,
+      "qualityRange": [5, 10],
+      "unitCost": 130,
+      "baseWholesalePrice": 350,
+      "req": { "minRepBranza": 35 }
+    },
+
+    {
+      "id": "ing_poliuretan_poliol",
+      "name": "Lorem ipsum (Poliuretan 1)",
+      "desc": "Lorem ipsum dolor sit amet, consectetur adipiscing elit.",
+      "role": "main",
+      "activities": ["prod_poliuretan"],
+      "quality": 4,
+      "qualityRange": [2, 7],
+      "unitCost": 70,
+      "baseWholesalePrice": 185,
+      "req": {}
+    },
+    {
+      "id": "ing_poliuretan_izocyjanian",
+      "name": "Lorem ipsum (Poliuretan 2)",
+      "desc": "Lorem ipsum dolor sit amet, consectetur adipiscing elit.",
+      "role": "main",
+      "activities": ["prod_poliuretan"],
+      "quality": 6,
+      "qualityRange": [3, 8],
+      "unitCost": 95,
+      "baseWholesalePrice": 255,
+      "req": {}
+    },
+    {
+      "id": "ing_poliuretan_spieniacz",
+      "name": "Lorem ipsum (Poliuretan 3)",
+      "desc": "Lorem ipsum dolor sit amet, consectetur adipiscing elit.",
+      "role": "main",
+      "activities": ["prod_poliuretan"],
+      "quality": 5,
+      "qualityRange": [3, 8],
+      "unitCost": 80,
+      "baseWholesalePrice": 215,
+      "req": {}
+    },
+    {
+      "id": "ing_poliuretan_elastomer",
+      "name": "Lorem ipsum (Poliuretan 4)",
+      "desc": "Lorem ipsum dolor sit amet, consectetur adipiscing elit.",
+      "role": "main",
+      "activities": ["prod_poliuretan"],
+      "quality": 7,
+      "qualityRange": [5, 9],
+      "unitCost": 145,
+      "baseWholesalePrice": 390,
+      "req": { "minRepBranza": 30 }
+    },
+    {
+      "id": "ing_poliuretan_utwardzacz",
+      "name": "Lorem ipsum (Poliuretan 5)",
+      "desc": "Lorem ipsum dolor sit amet, consectetur adipiscing elit.",
+      "role": "main",
+      "activities": ["prod_poliuretan"],
+      "quality": 7,
+      "qualityRange": [4, 9],
+      "unitCost": 125,
+      "baseWholesalePrice": 330,
+      "req": {}
+    },
+    {
+      "id": "ing_poliuretan_forma",
+      "name": "Lorem ipsum (Poliuretan 6)",
+      "desc": "Lorem ipsum dolor sit amet, consectetur adipiscing elit.",
+      "role": "main",
+      "activities": ["prod_poliuretan"],
+      "quality": 8,
+      "qualityRange": [5, 10],
+      "unitCost": 140,
+      "baseWholesalePrice": 375,
+      "req": { "minRepBranza": 35 }
+    },
+
+    {
+      "id": "ing_mleko_proszek",
+      "name": "Lorem ipsum (Mleko 1)",
+      "desc": "Lorem ipsum dolor sit amet, consectetur adipiscing elit.",
+      "role": "main",
+      "activities": ["prod_mleko"],
+      "quality": 4,
+      "qualityRange": [2, 7],
+      "unitCost": 65,
+      "baseWholesalePrice": 175,
+      "req": {}
+    },
+    {
+      "id": "ing_mleko_zageszczone",
+      "name": "Lorem ipsum (Mleko 2)",
+      "desc": "Lorem ipsum dolor sit amet, consectetur adipiscing elit.",
+      "role": "main",
+      "activities": ["prod_mleko"],
+      "quality": 6,
+      "qualityRange": [3, 8],
+      "unitCost": 95,
+      "baseWholesalePrice": 255,
+      "req": {}
+    },
+    {
+      "id": "ing_mleko_kakao",
+      "name": "Lorem ipsum (Mleko 3)",
+      "desc": "Lorem ipsum dolor sit amet, consectetur adipiscing elit.",
+      "role": "main",
+      "activities": ["prod_mleko"],
+      "quality": 6,
+      "qualityRange": [4, 9],
+      "unitCost": 90,
+      "baseWholesalePrice": 240,
+      "req": {}
+    },
+    {
+      "id": "ing_mleko_smietanka",
+      "name": "Lorem ipsum (Mleko 4)",
+      "desc": "Lorem ipsum dolor sit amet, consectetur adipiscing elit.",
+      "role": "main",
+      "activities": ["prod_mleko"],
+      "quality": 7,
+      "qualityRange": [5, 9],
+      "unitCost": 135,
+      "baseWholesalePrice": 360,
+      "req": { "minRepBranza": 30 }
+    },
+    {
+      "id": "ing_mleko_karmel",
+      "name": "Lorem ipsum (Mleko 5)",
+      "desc": "Lorem ipsum dolor sit amet, consectetur adipiscing elit.",
+      "role": "main",
+      "activities": ["prod_mleko"],
+      "quality": 7,
+      "qualityRange": [4, 9],
+      "unitCost": 110,
+      "baseWholesalePrice": 295,
+      "req": {}
+    },
+    {
+      "id": "ing_mleko_tubka",
+      "name": "Lorem ipsum (Mleko 6)",
+      "desc": "Lorem ipsum dolor sit amet, consectetur adipiscing elit.",
+      "role": "main",
+      "activities": ["prod_mleko"],
+      "quality": 8,
+      "qualityRange": [5, 10],
+      "unitCost": 125,
+      "baseWholesalePrice": 335,
+      "req": { "minRepBranza": 35 }
+    },
+
+    {
+      "id": "ing_polena_soda",
+      "name": "Lorem ipsum (Polena 1)",
+      "desc": "Lorem ipsum dolor sit amet, consectetur adipiscing elit.",
+      "role": "main",
+      "activities": ["prod_polena"],
+      "quality": 4,
+      "qualityRange": [2, 7],
+      "unitCost": 60,
+      "baseWholesalePrice": 165,
+      "req": {}
+    },
+    {
+      "id": "ing_polena_surfaktant",
+      "name": "Lorem ipsum (Polena 2)",
+      "desc": "Lorem ipsum dolor sit amet, consectetur adipiscing elit.",
+      "role": "main",
+      "activities": ["prod_polena"],
+      "quality": 6,
+      "qualityRange": [3, 8],
+      "unitCost": 95,
+      "baseWholesalePrice": 250,
+      "req": {}
+    },
+    {
+      "id": "ing_polena_zapach",
+      "name": "Lorem ipsum (Polena 3)",
+      "desc": "Lorem ipsum dolor sit amet, consectetur adipiscing elit.",
+      "role": "main",
+      "activities": ["prod_polena"],
+      "quality": 5,
+      "qualityRange": [3, 8],
+      "unitCost": 80,
+      "baseWholesalePrice": 215,
+      "req": {}
+    },
+    {
+      "id": "ing_polena_enzymy",
+      "name": "Lorem ipsum (Polena 4)",
+      "desc": "Lorem ipsum dolor sit amet, consectetur adipiscing elit.",
+      "role": "main",
+      "activities": ["prod_polena"],
+      "quality": 8,
+      "qualityRange": [5, 10],
+      "unitCost": 150,
+      "baseWholesalePrice": 400,
+      "req": { "minRepBranza": 35 }
+    },
+    {
+      "id": "ing_polena_wybielacz",
+      "name": "Lorem ipsum (Polena 5)",
+      "desc": "Lorem ipsum dolor sit amet, consectetur adipiscing elit.",
+      "role": "main",
+      "activities": ["prod_polena"],
+      "quality": 7,
+      "qualityRange": [4, 9],
+      "unitCost": 120,
+      "baseWholesalePrice": 320,
+      "req": {}
+    },
+    {
+      "id": "ing_polena_folia",
+      "name": "Lorem ipsum (Polena 6)",
+      "desc": "Lorem ipsum dolor sit amet, consectetur adipiscing elit.",
+      "role": "main",
+      "activities": ["prod_polena"],
+      "quality": 8,
+      "qualityRange": [5, 10],
+      "unitCost": 135,
+      "baseWholesalePrice": 360,
+      "req": { "minRepBranza": 30 }
+    },
+
+    {
+      "id": "ing_polonez_zeliwo",
+      "name": "Lorem ipsum (Polonez 1)",
+      "desc": "Lorem ipsum dolor sit amet, consectetur adipiscing elit.",
+      "role": "main",
+      "activities": ["prod_polonez"],
+      "quality": 4,
+      "qualityRange": [2, 7],
+      "unitCost": 75,
+      "baseWholesalePrice": 195,
+      "req": {}
+    },
+    {
+      "id": "ing_polonez_blacha",
+      "name": "Lorem ipsum (Polonez 2)",
+      "desc": "Lorem ipsum dolor sit amet, consectetur adipiscing elit.",
+      "role": "main",
+      "activities": ["prod_polonez"],
+      "quality": 5,
+      "qualityRange": [3, 8],
+      "unitCost": 95,
+      "baseWholesalePrice": 255,
+      "req": {}
+    },
+    {
+      "id": "ing_polonez_rura",
+      "name": "Lorem ipsum (Polonez 3)",
+      "desc": "Lorem ipsum dolor sit amet, consectetur adipiscing elit.",
+      "role": "main",
+      "activities": ["prod_polonez"],
+      "quality": 6,
+      "qualityRange": [3, 8],
+      "unitCost": 90,
+      "baseWholesalePrice": 240,
+      "req": {}
+    },
+    {
+      "id": "ing_polonez_korpus",
+      "name": "Lorem ipsum (Polonez 4)",
+      "desc": "Lorem ipsum dolor sit amet, consectetur adipiscing elit.",
+      "role": "main",
+      "activities": ["prod_polonez"],
+      "quality": 7,
+      "qualityRange": [5, 9],
+      "unitCost": 150,
+      "baseWholesalePrice": 400,
+      "req": { "minRepBranza": 30 }
+    },
+    {
+      "id": "ing_polonez_dysze",
+      "name": "Lorem ipsum (Polonez 5)",
+      "desc": "Lorem ipsum dolor sit amet, consectetur adipiscing elit.",
+      "role": "main",
+      "activities": ["prod_polonez"],
+      "quality": 8,
+      "qualityRange": [5, 10],
+      "unitCost": 135,
+      "baseWholesalePrice": 360,
+      "req": { "minRepBranza": 35 }
+    },
+    {
+      "id": "ing_polonez_uszczelki",
+      "name": "Lorem ipsum (Polonez 6)",
+      "desc": "Lorem ipsum dolor sit amet, consectetur adipiscing elit.",
+      "role": "main",
+      "activities": ["prod_polonez"],
+      "quality": 7,
+      "qualityRange": [4, 9],
+      "unitCost": 115,
+      "baseWholesalePrice": 305,
+      "req": {}
+    },
+
+    {
+      "id": "ing_wegiel_urobek",
+      "name": "Lorem ipsum (Węgiel 1)",
+      "desc": "Lorem ipsum dolor sit amet, consectetur adipiscing elit.",
+      "role": "main",
+      "activities": ["prod_wegiel"],
+      "quality": 4,
+      "qualityRange": [2, 7],
+      "unitCost": 70,
+      "baseWholesalePrice": 185,
+      "req": {}
+    },
+    {
+      "id": "ing_wegiel_pyl",
+      "name": "Lorem ipsum (Węgiel 2)",
+      "desc": "Lorem ipsum dolor sit amet, consectetur adipiscing elit.",
+      "role": "main",
+      "activities": ["prod_wegiel"],
+      "quality": 5,
+      "qualityRange": [3, 8],
+      "unitCost": 85,
+      "baseWholesalePrice": 225,
+      "req": {}
+    },
+    {
+      "id": "ing_wegiel_lepiszcze",
+      "name": "Lorem ipsum (Węgiel 3)",
+      "desc": "Lorem ipsum dolor sit amet, consectetur adipiscing elit.",
+      "role": "main",
+      "activities": ["prod_wegiel"],
+      "quality": 5,
+      "qualityRange": [3, 8],
+      "unitCost": 90,
+      "baseWholesalePrice": 240,
+      "req": {}
+    },
+    {
+      "id": "ing_wegiel_gruby",
+      "name": "Lorem ipsum (Węgiel 4)",
+      "desc": "Lorem ipsum dolor sit amet, consectetur adipiscing elit.",
+      "role": "main",
+      "activities": ["prod_wegiel"],
+      "quality": 8,
+      "qualityRange": [5, 10],
+      "unitCost": 155,
+      "baseWholesalePrice": 410,
+      "req": { "minRepBranza": 30 }
+    },
+    {
+      "id": "ing_wegiel_plukany",
+      "name": "Lorem ipsum (Węgiel 5)",
+      "desc": "Lorem ipsum dolor sit amet, consectetur adipiscing elit.",
+      "role": "main",
+      "activities": ["prod_wegiel"],
+      "quality": 8,
+      "qualityRange": [5, 10],
+      "unitCost": 145,
+      "baseWholesalePrice": 390,
+      "req": { "minRepBranza": 35 }
+    },
+    {
+      "id": "ing_wegiel_worek",
+      "name": "Lorem ipsum (Węgiel 6)",
+      "desc": "Lorem ipsum dolor sit amet, consectetur adipiscing elit.",
+      "role": "main",
+      "activities": ["prod_wegiel"],
+      "quality": 6,
+      "qualityRange": [4, 9],
+      "unitCost": 100,
+      "baseWholesalePrice": 265,
+      "req": {}
+    },
+
+    {
+      "id": "ing_dlugopisy_obudowa",
+      "name": "Lorem ipsum (Długopisy 1)",
+      "desc": "Lorem ipsum dolor sit amet, consectetur adipiscing elit.",
+      "role": "main",
+      "activities": ["prod_dlugopisy"],
+      "quality": 4,
+      "qualityRange": [2, 7],
+      "unitCost": 55,
+      "baseWholesalePrice": 155,
+      "req": {}
+    },
+    {
+      "id": "ing_dlugopisy_wklad",
+      "name": "Lorem ipsum (Długopisy 2)",
+      "desc": "Lorem ipsum dolor sit amet, consectetur adipiscing elit.",
+      "role": "main",
+      "activities": ["prod_dlugopisy"],
+      "quality": 6,
+      "qualityRange": [3, 8],
+      "unitCost": 80,
+      "baseWholesalePrice": 215,
+      "req": {}
+    },
+    {
+      "id": "ing_dlugopisy_miniatura",
+      "name": "Lorem ipsum (Długopisy 3)",
+      "desc": "Lorem ipsum dolor sit amet, consectetur adipiscing elit.",
+      "role": "main",
+      "activities": ["prod_dlugopisy"],
+      "quality": 6,
+      "qualityRange": [4, 9],
+      "unitCost": 95,
+      "baseWholesalePrice": 250,
+      "req": {}
+    },
+    {
+      "id": "ing_dlugopisy_korpus",
+      "name": "Lorem ipsum (Długopisy 4)",
+      "desc": "Lorem ipsum dolor sit amet, consectetur adipiscing elit.",
+      "role": "main",
+      "activities": ["prod_dlugopisy"],
+      "quality": 8,
+      "qualityRange": [5, 10],
+      "unitCost": 145,
+      "baseWholesalePrice": 390,
+      "req": { "minRepBranza": 30 }
+    },
+    {
+      "id": "ing_dlugopisy_stalowka",
+      "name": "Lorem ipsum (Długopisy 5)",
+      "desc": "Lorem ipsum dolor sit amet, consectetur adipiscing elit.",
+      "role": "main",
+      "activities": ["prod_dlugopisy"],
+      "quality": 8,
+      "qualityRange": [5, 10],
+      "unitCost": 135,
+      "baseWholesalePrice": 360,
+      "req": { "minRepBranza": 35 }
+    },
+    {
+      "id": "ing_dlugopisy_etui",
+      "name": "Lorem ipsum (Długopisy 6)",
+      "desc": "Lorem ipsum dolor sit amet, consectetur adipiscing elit.",
+      "role": "main",
+      "activities": ["prod_dlugopisy"],
+      "quality": 7,
+      "qualityRange": [4, 9],
+      "unitCost": 120,
+      "baseWholesalePrice": 320,
+      "req": {}
+    },
+
+    {
+      "id": "ing_alkohol_moszcz",
+      "name": "Lorem ipsum (Alkohol 1)",
+      "desc": "Lorem ipsum dolor sit amet, consectetur adipiscing elit.",
+      "role": "main",
+      "activities": ["prod_alkohol"],
+      "quality": 4,
+      "qualityRange": [2, 7],
+      "unitCost": 65,
+      "baseWholesalePrice": 175,
+      "req": {}
+    },
+    {
+      "id": "ing_alkohol_spirytus",
+      "name": "Lorem ipsum (Alkohol 2)",
+      "desc": "Lorem ipsum dolor sit amet, consectetur adipiscing elit.",
+      "role": "main",
+      "activities": ["prod_alkohol"],
+      "quality": 6,
+      "qualityRange": [3, 9],
+      "unitCost": 105,
+      "baseWholesalePrice": 280,
+      "req": {}
+    },
+    {
+      "id": "ing_alkohol_woda",
+      "name": "Lorem ipsum (Alkohol 3)",
+      "desc": "Lorem ipsum dolor sit amet, consectetur adipiscing elit.",
+      "role": "main",
+      "activities": ["prod_alkohol"],
+      "quality": 5,
+      "qualityRange": [3, 8],
+      "unitCost": 70,
+      "baseWholesalePrice": 190,
+      "req": {}
+    },
+    {
+      "id": "ing_alkohol_destylat",
+      "name": "Lorem ipsum (Alkohol 4)",
+      "desc": "Lorem ipsum dolor sit amet, consectetur adipiscing elit.",
+      "role": "main",
+      "activities": ["prod_alkohol"],
+      "quality": 8,
+      "qualityRange": [5, 10],
+      "unitCost": 160,
+      "baseWholesalePrice": 420,
+      "req": { "minRepBranza": 30 }
+    },
+    {
+      "id": "ing_alkohol_ziola",
+      "name": "Lorem ipsum (Alkohol 5)",
+      "desc": "Lorem ipsum dolor sit amet, consectetur adipiscing elit.",
+      "role": "main",
+      "activities": ["prod_alkohol"],
+      "quality": 7,
+      "qualityRange": [5, 9],
+      "unitCost": 130,
+      "baseWholesalePrice": 350,
+      "req": {}
+    },
+    {
+      "id": "ing_alkohol_karafka",
+      "name": "Lorem ipsum (Alkohol 6)",
+      "desc": "Lorem ipsum dolor sit amet, consectetur adipiscing elit.",
+      "role": "main",
+      "activities": ["prod_alkohol"],
+      "quality": 8,
+      "qualityRange": [5, 10],
+      "unitCost": 125,
+      "baseWholesalePrice": 335,
+      "req": { "minRepBranza": 35 }
+    },
+
+    {
+      "id": "ing_pieczarki_grzybnia",
+      "name": "Lorem ipsum (Pieczarki 1)",
+      "desc": "Lorem ipsum dolor sit amet, consectetur adipiscing elit.",
+      "role": "main",
+      "activities": ["prod_pieczarki"],
+      "quality": 4,
+      "qualityRange": [2, 7],
+      "unitCost": 60,
+      "baseWholesalePrice": 165,
+      "req": {}
+    },
+    {
+      "id": "ing_pieczarki_podloze",
+      "name": "Lorem ipsum (Pieczarki 2)",
+      "desc": "Lorem ipsum dolor sit amet, consectetur adipiscing elit.",
+      "role": "main",
+      "activities": ["prod_pieczarki"],
+      "quality": 6,
+      "qualityRange": [3, 8],
+      "unitCost": 85,
+      "baseWholesalePrice": 225,
+      "req": {}
+    },
+    {
+      "id": "ing_pieczarki_szczep",
+      "name": "Lorem ipsum (Pieczarki 3)",
+      "desc": "Lorem ipsum dolor sit amet, consectetur adipiscing elit.",
+      "role": "main",
+      "activities": ["prod_pieczarki"],
+      "quality": 6,
+      "qualityRange": [4, 9],
+      "unitCost": 95,
+      "baseWholesalePrice": 255,
+      "req": {}
+    },
+    {
+      "id": "ing_pieczarki_kapelusze",
+      "name": "Lorem ipsum (Pieczarki 4)",
+      "desc": "Lorem ipsum dolor sit amet, consectetur adipiscing elit.",
+      "role": "main",
+      "activities": ["prod_pieczarki"],
+      "quality": 8,
+      "qualityRange": [5, 10],
+      "unitCost": 140,
+      "baseWholesalePrice": 370,
+      "req": { "minRepBranza": 30 }
+    },
+    {
+      "id": "ing_pieczarki_zalewa",
+      "name": "Lorem ipsum (Pieczarki 5)",
+      "desc": "Lorem ipsum dolor sit amet, consectetur adipiscing elit.",
+      "role": "main",
+      "activities": ["prod_pieczarki"],
+      "quality": 7,
+      "qualityRange": [4, 9],
+      "unitCost": 110,
+      "baseWholesalePrice": 295,
+      "req": {}
+    },
+    {
+      "id": "ing_pieczarki_sloik",
+      "name": "Lorem ipsum (Pieczarki 6)",
+      "desc": "Lorem ipsum dolor sit amet, consectetur adipiscing elit.",
+      "role": "main",
+      "activities": ["prod_pieczarki"],
+      "quality": 7,
+      "qualityRange": [5, 9],
+      "unitCost": 115,
+      "baseWholesalePrice": 305,
+      "req": { "minRepBranza": 35 }
+    },
+
+    {
+      "id": "ing_portal_skrypty",
+      "name": "Lorem ipsum (Portal 1)",
+      "desc": "Lorem ipsum dolor sit amet, consectetur adipiscing elit.",
+      "role": "main",
+      "activities": ["prod_portal"],
+      "quality": 5,
+      "qualityRange": [2, 8],
+      "unitCost": 80,
+      "baseWholesalePrice": 215,
+      "req": {}
+    },
+    {
+      "id": "ing_portal_lacze",
+      "name": "Lorem ipsum (Portal 2)",
+      "desc": "Lorem ipsum dolor sit amet, consectetur adipiscing elit.",
+      "role": "main",
+      "activities": ["prod_portal"],
+      "quality": 6,
+      "qualityRange": [3, 8],
+      "unitCost": 110,
+      "baseWholesalePrice": 290,
+      "req": {}
+    },
+    {
+      "id": "ing_portal_baza",
+      "name": "Lorem ipsum (Portal 3)",
+      "desc": "Lorem ipsum dolor sit amet, consectetur adipiscing elit.",
+      "role": "main",
+      "activities": ["prod_portal"],
+      "quality": 6,
+      "qualityRange": [4, 9],
+      "unitCost": 100,
+      "baseWholesalePrice": 270,
+      "req": {}
+    },
+    {
+      "id": "ing_portal_serwery",
+      "name": "Lorem ipsum (Portal 4)",
+      "desc": "Lorem ipsum dolor sit amet, consectetur adipiscing elit.",
+      "role": "main",
+      "activities": ["prod_portal"],
+      "quality": 8,
+      "qualityRange": [5, 10],
+      "unitCost": 165,
+      "baseWholesalePrice": 440,
+      "req": { "minRepBranza": 35 }
+    },
+    {
+      "id": "ing_portal_licencje",
+      "name": "Lorem ipsum (Portal 5)",
+      "desc": "Lorem ipsum dolor sit amet, consectetur adipiscing elit.",
+      "role": "main",
+      "activities": ["prod_portal"],
+      "quality": 8,
+      "qualityRange": [5, 10],
+      "unitCost": 150,
+      "baseWholesalePrice": 400,
+      "req": { "minRepBranza": 40 }
+    },
+    {
+      "id": "ing_portal_banery",
+      "name": "Lorem ipsum (Portal 6)",
+      "desc": "Lorem ipsum dolor sit amet, consectetur adipiscing elit.",
+      "role": "main",
+      "activities": ["prod_portal"],
+      "quality": 7,
+      "qualityRange": [4, 9],
+      "unitCost": 135,
+      "baseWholesalePrice": 360,
+      "req": {}
+    },
+
+    {
+      "id": "opt_etykieta_zachod",
+      "name": "Lorem ipsum (Dodatek 1)",
+      "desc": "Lorem ipsum dolor sit amet (+18% do ceny).",
+      "role": "optional",
+      "quality": 6,
+      "qualityRange": [5, 7],
+      "unitCost": 35,
+      "baseWholesalePrice": 0,
+      "optionalEffect": {
+        "priceMultiplier": 1.18
+      },
+      "req": {}
+    },
+    {
+      "id": "opt_kontrola_jakosci",
+      "name": "Lorem ipsum (Dodatek 2)",
+      "desc": "Lorem ipsum dolor sit amet (+1 jakość, +5% do ceny).",
+      "role": "optional",
+      "quality": 7,
+      "qualityRange": [6, 8],
+      "unitCost": 45,
+      "baseWholesalePrice": 0,
+      "optionalEffect": {
+        "qualityBonus": 1,
+        "priceMultiplier": 1.05
+      },
+      "req": {}
+    },
+    {
+      "id": "opt_katalizator_norm",
+      "name": "Lorem ipsum (Dodatek 3)",
+      "desc": "Lorem ipsum dolor sit amet (+25% uzysku partii).",
+      "role": "optional",
+      "quality": 6,
+      "qualityRange": [5, 8],
+      "unitCost": 50,
+      "baseWholesalePrice": 0,
+      "optionalEffect": {
+        "yieldBonusPercent": 25
+      },
+      "req": {}
+    },
+    {
+      "id": "opt_opakowanie_eksport",
+      "name": "Lorem ipsum (Dodatek 4)",
+      "desc": "Lorem ipsum dolor sit amet (+2 jakość, +25% do ceny).",
+      "role": "optional",
+      "quality": 9,
+      "qualityRange": [8, 10],
+      "unitCost": 95,
+      "baseWholesalePrice": 0,
+      "optionalEffect": {
+        "qualityBonus": 2,
+        "priceMultiplier": 1.25
+      },
+      "req": { "minRepBranza": 40 }
+    },
+    {
+      "id": "opt_lewe_atesty",
+      "name": "Lorem ipsum (Dodatek 5)",
+      "desc": "Lorem ipsum dolor sit amet (+1 jakość, +30% do ceny).",
+      "role": "optional",
+      "quality": 8,
+      "qualityRange": [7, 9],
+      "unitCost": 80,
+      "baseWholesalePrice": 0,
+      "optionalEffect": {
+        "qualityBonus": 1,
+        "priceMultiplier": 1.3
+      },
+      "req": { "minRepMafia": 45 }
+    }
+  ],
+  "recipes": [
+    {
+      "id": "rec_azbest_plyta",
+      "name": "Lorem ipsum (Produkt A1)",
+      "desc": "Lorem ipsum dolor sit amet, consectetur adipiscing elit.",
+      "activityId": "prod_azbest",
+      "tier": "simple",
+      "ingredients": [{ "ingredientId": "ing_azbest_wlokno", "amount": 1 }],
+      "optionalIngredientIds": ["opt_etykieta_zachod", "opt_kontrola_jakosci", "opt_katalizator_norm", "opt_lewe_atesty"],
+      "baseWholesalePrice": 175,
+      "req": {}
+    },
+    {
+      "id": "rec_azbest_rury",
+      "name": "Lorem ipsum (Produkt A2)",
+      "desc": "Lorem ipsum dolor sit amet, consectetur adipiscing elit.",
+      "activityId": "prod_azbest",
+      "tier": "medium",
+      "ingredients": [
+        { "ingredientId": "ing_azbest_cement", "amount": 1 },
+        { "ingredientId": "ing_azbest_mielony", "amount": 1 }
+      ],
+      "optionalIngredientIds": ["opt_etykieta_zachod", "opt_kontrola_jakosci", "opt_katalizator_norm", "opt_opakowanie_eksport", "opt_lewe_atesty"],
+      "baseWholesalePrice": 465,
+      "req": {}
+    },
+    {
+      "id": "rec_azbest_panele",
+      "name": "Lorem ipsum (Produkt A3)",
+      "desc": "Lorem ipsum dolor sit amet, consectetur adipiscing elit.",
+      "activityId": "prod_azbest",
+      "tier": "advanced",
+      "ingredients": [
+        { "ingredientId": "ing_azbest_dlugi", "amount": 1 },
+        { "ingredientId": "ing_azbest_szklo", "amount": 1 },
+        { "ingredientId": "ing_azbest_zywica", "amount": 1 }
+      ],
+      "optionalIngredientIds": ["opt_kontrola_jakosci", "opt_katalizator_norm", "opt_opakowanie_eksport", "opt_lewe_atesty"],
+      "baseWholesalePrice": 1140,
+      "req": { "minRepBranza": 30 }
+    },
+
+    {
+      "id": "rec_poliester_podszewka",
+      "name": "Lorem ipsum (Produkt P1)",
+      "desc": "Lorem ipsum dolor sit amet, consectetur adipiscing elit.",
+      "activityId": "prod_poliester",
+      "tier": "simple",
+      "ingredients": [{ "ingredientId": "ing_poliester_pet", "amount": 1 }],
+      "optionalIngredientIds": ["opt_etykieta_zachod", "opt_kontrola_jakosci", "opt_katalizator_norm", "opt_lewe_atesty"],
+      "baseWholesalePrice": 165,
+      "req": {}
+    },
+    {
+      "id": "rec_poliester_ortalion",
+      "name": "Lorem ipsum (Produkt P2)",
+      "desc": "Lorem ipsum dolor sit amet, consectetur adipiscing elit.",
+      "activityId": "prod_poliester",
+      "tier": "medium",
+      "ingredients": [
+        { "ingredientId": "ing_poliester_przedza", "amount": 1 },
+        { "ingredientId": "ing_poliester_barwnik", "amount": 1 }
+      ],
+      "optionalIngredientIds": ["opt_etykieta_zachod", "opt_kontrola_jakosci", "opt_katalizator_norm", "opt_opakowanie_eksport", "opt_lewe_atesty"],
+      "baseWholesalePrice": 445,
+      "req": {}
+    },
+    {
+      "id": "rec_poliester_garnitur",
+      "name": "Lorem ipsum (Produkt P3)",
+      "desc": "Lorem ipsum dolor sit amet, consectetur adipiscing elit.",
+      "activityId": "prod_poliester",
+      "tier": "advanced",
+      "ingredients": [
+        { "ingredientId": "ing_poliester_czesane", "amount": 1 },
+        { "ingredientId": "ing_poliester_nici", "amount": 1 },
+        { "ingredientId": "ing_poliester_usztywniacz", "amount": 1 }
+      ],
+      "optionalIngredientIds": ["opt_etykieta_zachod", "opt_kontrola_jakosci", "opt_opakowanie_eksport", "opt_lewe_atesty"],
+      "baseWholesalePrice": 1090,
+      "req": { "minRepBranza": 30 }
+    },
+
+    {
+      "id": "rec_poliuretan_pianka",
+      "name": "Lorem ipsum (Produkt PU1)",
+      "desc": "Lorem ipsum dolor sit amet, consectetur adipiscing elit.",
+      "activityId": "prod_poliuretan",
+      "tier": "simple",
+      "ingredients": [{ "ingredientId": "ing_poliuretan_poliol", "amount": 1 }],
+      "optionalIngredientIds": ["opt_etykieta_zachod", "opt_kontrola_jakosci", "opt_katalizator_norm", "opt_lewe_atesty"],
+      "baseWholesalePrice": 185,
+      "req": {}
+    },
+    {
+      "id": "rec_poliuretan_gabka",
+      "name": "Lorem ipsum (Produkt PU2)",
+      "desc": "Lorem ipsum dolor sit amet, consectetur adipiscing elit.",
+      "activityId": "prod_poliuretan",
+      "tier": "medium",
+      "ingredients": [
+        { "ingredientId": "ing_poliuretan_izocyjanian", "amount": 1 },
+        { "ingredientId": "ing_poliuretan_spieniacz", "amount": 1 }
+      ],
+      "optionalIngredientIds": ["opt_etykieta_zachod", "opt_kontrola_jakosci", "opt_katalizator_norm", "opt_opakowanie_eksport", "opt_lewe_atesty"],
+      "baseWholesalePrice": 470,
+      "req": {}
+    },
+    {
+      "id": "rec_poliuretan_tuleje",
+      "name": "Lorem ipsum (Produkt PU3)",
+      "desc": "Lorem ipsum dolor sit amet, consectetur adipiscing elit.",
+      "activityId": "prod_poliuretan",
+      "tier": "advanced",
+      "ingredients": [
+        { "ingredientId": "ing_poliuretan_elastomer", "amount": 1 },
+        { "ingredientId": "ing_poliuretan_utwardzacz", "amount": 1 },
+        { "ingredientId": "ing_poliuretan_forma", "amount": 1 }
+      ],
+      "optionalIngredientIds": ["opt_kontrola_jakosci", "opt_katalizator_norm", "opt_opakowanie_eksport", "opt_lewe_atesty"],
+      "baseWholesalePrice": 1160,
+      "req": { "minRepBranza": 30 }
+    },
+
+    {
+      "id": "rec_mleko_klasyczne",
+      "name": "Lorem ipsum (Produkt M1)",
+      "desc": "Lorem ipsum dolor sit amet, consectetur adipiscing elit.",
+      "activityId": "prod_mleko",
+      "tier": "simple",
+      "ingredients": [{ "ingredientId": "ing_mleko_proszek", "amount": 1 }],
+      "optionalIngredientIds": ["opt_etykieta_zachod", "opt_kontrola_jakosci", "opt_katalizator_norm", "opt_lewe_atesty"],
+      "baseWholesalePrice": 175,
+      "req": {}
+    },
+    {
+      "id": "rec_mleko_kakaowe",
+      "name": "Lorem ipsum (Produkt M2)",
+      "desc": "Lorem ipsum dolor sit amet, consectetur adipiscing elit.",
+      "activityId": "prod_mleko",
+      "tier": "medium",
+      "ingredients": [
+        { "ingredientId": "ing_mleko_zageszczone", "amount": 1 },
+        { "ingredientId": "ing_mleko_kakao", "amount": 1 }
+      ],
+      "optionalIngredientIds": ["opt_etykieta_zachod", "opt_kontrola_jakosci", "opt_katalizator_norm", "opt_opakowanie_eksport", "opt_lewe_atesty"],
+      "baseWholesalePrice": 495,
+      "req": {}
+    },
+    {
+      "id": "rec_mleko_krowkowe",
+      "name": "Lorem ipsum (Produkt M3)",
+      "desc": "Lorem ipsum dolor sit amet, consectetur adipiscing elit.",
+      "activityId": "prod_mleko",
+      "tier": "advanced",
+      "ingredients": [
+        { "ingredientId": "ing_mleko_smietanka", "amount": 1 },
+        { "ingredientId": "ing_mleko_karmel", "amount": 1 },
+        { "ingredientId": "ing_mleko_tubka", "amount": 1 }
+      ],
+      "optionalIngredientIds": ["opt_etykieta_zachod", "opt_kontrola_jakosci", "opt_opakowanie_eksport", "opt_lewe_atesty"],
+      "baseWholesalePrice": 1060,
+      "req": { "minRepBranza": 30 }
+    },
+
+    {
+      "id": "rec_polena_econo",
+      "name": "Lorem ipsum (Produkt PL1)",
+      "desc": "Lorem ipsum dolor sit amet, consectetur adipiscing elit.",
+      "activityId": "prod_polena",
+      "tier": "simple",
+      "ingredients": [{ "ingredientId": "ing_polena_soda", "amount": 1 }],
+      "optionalIngredientIds": ["opt_etykieta_zachod", "opt_kontrola_jakosci", "opt_katalizator_norm", "opt_lewe_atesty"],
+      "baseWholesalePrice": 165,
+      "req": {}
+    },
+    {
+      "id": "rec_polena_plyn",
+      "name": "Lorem ipsum (Produkt PL2)",
+      "desc": "Lorem ipsum dolor sit amet, consectetur adipiscing elit.",
+      "activityId": "prod_polena",
+      "tier": "medium",
+      "ingredients": [
+        { "ingredientId": "ing_polena_surfaktant", "amount": 1 },
+        { "ingredientId": "ing_polena_zapach", "amount": 1 }
+      ],
+      "optionalIngredientIds": ["opt_etykieta_zachod", "opt_kontrola_jakosci", "opt_katalizator_norm", "opt_opakowanie_eksport", "opt_lewe_atesty"],
+      "baseWholesalePrice": 465,
+      "req": {}
+    },
+    {
+      "id": "rec_polena_kapsulki",
+      "name": "Lorem ipsum (Produkt PL3)",
+      "desc": "Lorem ipsum dolor sit amet, consectetur adipiscing elit.",
+      "activityId": "prod_polena",
+      "tier": "advanced",
+      "ingredients": [
+        { "ingredientId": "ing_polena_enzymy", "amount": 1 },
+        { "ingredientId": "ing_polena_wybielacz", "amount": 1 },
+        { "ingredientId": "ing_polena_folia", "amount": 1 }
+      ],
+      "optionalIngredientIds": ["opt_etykieta_zachod", "opt_kontrola_jakosci", "opt_katalizator_norm", "opt_opakowanie_eksport"],
+      "baseWholesalePrice": 1150,
+      "req": { "minRepBranza": 35 }
+    },
+
+    {
+      "id": "rec_polonez_klocki",
+      "name": "Lorem ipsum (Produkt PN1)",
+      "desc": "Lorem ipsum dolor sit amet, consectetur adipiscing elit.",
+      "activityId": "prod_polonez",
+      "tier": "simple",
+      "ingredients": [{ "ingredientId": "ing_polonez_zeliwo", "amount": 1 }],
+      "optionalIngredientIds": ["opt_etykieta_zachod", "opt_kontrola_jakosci", "opt_katalizator_norm", "opt_lewe_atesty"],
+      "baseWholesalePrice": 195,
+      "req": {}
+    },
+    {
+      "id": "rec_polonez_tlumik",
+      "name": "Lorem ipsum (Produkt PN2)",
+      "desc": "Lorem ipsum dolor sit amet, consectetur adipiscing elit.",
+      "activityId": "prod_polonez",
+      "tier": "medium",
+      "ingredients": [
+        { "ingredientId": "ing_polonez_blacha", "amount": 1 },
+        { "ingredientId": "ing_polonez_rura", "amount": 1 }
+      ],
+      "optionalIngredientIds": ["opt_etykieta_zachod", "opt_kontrola_jakosci", "opt_katalizator_norm", "opt_opakowanie_eksport", "opt_lewe_atesty"],
+      "baseWholesalePrice": 495,
+      "req": {}
+    },
+    {
+      "id": "rec_polonez_gaznik",
+      "name": "Lorem ipsum (Produkt PN3)",
+      "desc": "Lorem ipsum dolor sit amet, consectetur adipiscing elit.",
+      "activityId": "prod_polonez",
+      "tier": "advanced",
+      "ingredients": [
+        { "ingredientId": "ing_polonez_korpus", "amount": 1 },
+        { "ingredientId": "ing_polonez_dysze", "amount": 1 },
+        { "ingredientId": "ing_polonez_uszczelki", "amount": 1 }
+      ],
+      "optionalIngredientIds": ["opt_kontrola_jakosci", "opt_katalizator_norm", "opt_opakowanie_eksport", "opt_lewe_atesty"],
+      "baseWholesalePrice": 1140,
+      "req": { "minRepBranza": 35 }
+    },
+
+    {
+      "id": "rec_wegiel_mial",
+      "name": "Lorem ipsum (Produkt W1)",
+      "desc": "Lorem ipsum dolor sit amet, consectetur adipiscing elit.",
+      "activityId": "prod_wegiel",
+      "tier": "simple",
+      "ingredients": [{ "ingredientId": "ing_wegiel_urobek", "amount": 1 }],
+      "optionalIngredientIds": ["opt_etykieta_zachod", "opt_kontrola_jakosci", "opt_katalizator_norm", "opt_lewe_atesty"],
+      "baseWholesalePrice": 185,
+      "req": {}
+    },
+    {
+      "id": "rec_wegiel_brykiet",
+      "name": "Lorem ipsum (Produkt W2)",
+      "desc": "Lorem ipsum dolor sit amet, consectetur adipiscing elit.",
+      "activityId": "prod_wegiel",
+      "tier": "medium",
+      "ingredients": [
+        { "ingredientId": "ing_wegiel_pyl", "amount": 1 },
+        { "ingredientId": "ing_wegiel_lepiszcze", "amount": 1 }
+      ],
+      "optionalIngredientIds": ["opt_etykieta_zachod", "opt_kontrola_jakosci", "opt_katalizator_norm", "opt_opakowanie_eksport", "opt_lewe_atesty"],
+      "baseWholesalePrice": 470,
+      "req": {}
+    },
+    {
+      "id": "rec_wegiel_ekogroszek",
+      "name": "Lorem ipsum (Produkt W3)",
+      "desc": "Lorem ipsum dolor sit amet, consectetur adipiscing elit.",
+      "activityId": "prod_wegiel",
+      "tier": "advanced",
+      "ingredients": [
+        { "ingredientId": "ing_wegiel_gruby", "amount": 1 },
+        { "ingredientId": "ing_wegiel_plukany", "amount": 1 },
+        { "ingredientId": "ing_wegiel_worek", "amount": 1 }
+      ],
+      "optionalIngredientIds": ["opt_kontrola_jakosci", "opt_katalizator_norm", "opt_opakowanie_eksport", "opt_lewe_atesty"],
+      "baseWholesalePrice": 1150,
+      "req": { "minRepBranza": 35 }
+    },
+
+    {
+      "id": "rec_dlugopisy_odpust",
+      "name": "Lorem ipsum (Produkt D1)",
+      "desc": "Lorem ipsum dolor sit amet, consectetur adipiscing elit.",
+      "activityId": "prod_dlugopisy",
+      "tier": "simple",
+      "ingredients": [{ "ingredientId": "ing_dlugopisy_obudowa", "amount": 1 }],
+      "optionalIngredientIds": ["opt_etykieta_zachod", "opt_kontrola_jakosci", "opt_katalizator_norm", "opt_lewe_atesty"],
+      "baseWholesalePrice": 155,
+      "req": {}
+    },
+    {
+      "id": "rec_dlugopisy_obrazek",
+      "name": "Lorem ipsum (Produkt D2)",
+      "desc": "Lorem ipsum dolor sit amet, consectetur adipiscing elit.",
+      "activityId": "prod_dlugopisy",
+      "tier": "medium",
+      "ingredients": [
+        { "ingredientId": "ing_dlugopisy_wklad", "amount": 1 },
+        { "ingredientId": "ing_dlugopisy_miniatura", "amount": 1 }
+      ],
+      "optionalIngredientIds": ["opt_etykieta_zachod", "opt_kontrola_jakosci", "opt_katalizator_norm", "opt_opakowanie_eksport", "opt_lewe_atesty"],
+      "baseWholesalePrice": 465,
+      "req": {}
+    },
+    {
+      "id": "rec_dlugopisy_jubileusz",
+      "name": "Lorem ipsum (Produkt D3)",
+      "desc": "Lorem ipsum dolor sit amet, consectetur adipiscing elit.",
+      "activityId": "prod_dlugopisy",
+      "tier": "advanced",
+      "ingredients": [
+        { "ingredientId": "ing_dlugopisy_korpus", "amount": 1 },
+        { "ingredientId": "ing_dlugopisy_stalowka", "amount": 1 },
+        { "ingredientId": "ing_dlugopisy_etui", "amount": 1 }
+      ],
+      "optionalIngredientIds": ["opt_etykieta_zachod", "opt_kontrola_jakosci", "opt_opakowanie_eksport"],
+      "baseWholesalePrice": 1150,
+      "req": { "minRepBranza": 35 }
+    },
+
+    {
+      "id": "rec_alkohol_patyk",
+      "name": "Lorem ipsum (Produkt AL1)",
+      "desc": "Lorem ipsum dolor sit amet, consectetur adipiscing elit.",
+      "activityId": "prod_alkohol",
+      "tier": "simple",
+      "ingredients": [{ "ingredientId": "ing_alkohol_moszcz", "amount": 1 }],
+      "optionalIngredientIds": ["opt_etykieta_zachod", "opt_kontrola_jakosci", "opt_katalizator_norm", "opt_lewe_atesty"],
+      "baseWholesalePrice": 175,
+      "req": {}
+    },
+    {
+      "id": "rec_alkohol_biesiadna",
+      "name": "Lorem ipsum (Produkt AL2)",
+      "desc": "Lorem ipsum dolor sit amet, consectetur adipiscing elit.",
+      "activityId": "prod_alkohol",
+      "tier": "medium",
+      "ingredients": [
+        { "ingredientId": "ing_alkohol_spirytus", "amount": 1 },
+        { "ingredientId": "ing_alkohol_woda", "amount": 1 }
+      ],
+      "optionalIngredientIds": ["opt_etykieta_zachod", "opt_kontrola_jakosci", "opt_katalizator_norm", "opt_opakowanie_eksport", "opt_lewe_atesty"],
+      "baseWholesalePrice": 475,
+      "req": {}
+    },
+    {
+      "id": "rec_alkohol_nalewka",
+      "name": "Lorem ipsum (Produkt AL3)",
+      "desc": "Lorem ipsum dolor sit amet, consectetur adipiscing elit.",
+      "activityId": "prod_alkohol",
+      "tier": "advanced",
+      "ingredients": [
+        { "ingredientId": "ing_alkohol_destylat", "amount": 1 },
+        { "ingredientId": "ing_alkohol_ziola", "amount": 1 },
+        { "ingredientId": "ing_alkohol_karafka", "amount": 1 }
+      ],
+      "optionalIngredientIds": ["opt_etykieta_zachod", "opt_kontrola_jakosci", "opt_opakowanie_eksport", "opt_lewe_atesty"],
+      "baseWholesalePrice": 1190,
+      "req": { "minRepBranza": 35 }
+    },
+
+    {
+      "id": "rec_pieczarki_biale",
+      "name": "Lorem ipsum (Produkt PC1)",
+      "desc": "Lorem ipsum dolor sit amet, consectetur adipiscing elit.",
+      "activityId": "prod_pieczarki",
+      "tier": "simple",
+      "ingredients": [{ "ingredientId": "ing_pieczarki_grzybnia", "amount": 1 }],
+      "optionalIngredientIds": ["opt_etykieta_zachod", "opt_kontrola_jakosci", "opt_katalizator_norm", "opt_lewe_atesty"],
+      "baseWholesalePrice": 165,
+      "req": {}
+    },
+    {
+      "id": "rec_pieczarki_brazowe",
+      "name": "Lorem ipsum (Produkt PC2)",
+      "desc": "Lorem ipsum dolor sit amet, consectetur adipiscing elit.",
+      "activityId": "prod_pieczarki",
+      "tier": "medium",
+      "ingredients": [
+        { "ingredientId": "ing_pieczarki_podloze", "amount": 1 },
+        { "ingredientId": "ing_pieczarki_szczep", "amount": 1 }
+      ],
+      "optionalIngredientIds": ["opt_etykieta_zachod", "opt_kontrola_jakosci", "opt_katalizator_norm", "opt_opakowanie_eksport", "opt_lewe_atesty"],
+      "baseWholesalePrice": 480,
+      "req": {}
+    },
+    {
+      "id": "rec_pieczarki_marynowane",
+      "name": "Lorem ipsum (Produkt PC3)",
+      "desc": "Lorem ipsum dolor sit amet, consectetur adipiscing elit.",
+      "activityId": "prod_pieczarki",
+      "tier": "advanced",
+      "ingredients": [
+        { "ingredientId": "ing_pieczarki_kapelusze", "amount": 1 },
+        { "ingredientId": "ing_pieczarki_zalewa", "amount": 1 },
+        { "ingredientId": "ing_pieczarki_sloik", "amount": 1 }
+      ],
+      "optionalIngredientIds": ["opt_etykieta_zachod", "opt_kontrola_jakosci", "opt_katalizator_norm", "opt_opakowanie_eksport"],
+      "baseWholesalePrice": 1050,
+      "req": { "minRepBranza": 30 }
+    },
+
+    {
+      "id": "rec_portal_katalog",
+      "name": "Lorem ipsum (Produkt IT1)",
+      "desc": "Lorem ipsum dolor sit amet, consectetur adipiscing elit.",
+      "activityId": "prod_portal",
+      "tier": "simple",
+      "ingredients": [{ "ingredientId": "ing_portal_skrypty", "amount": 1 }],
+      "optionalIngredientIds": ["opt_etykieta_zachod", "opt_kontrola_jakosci", "opt_katalizator_norm", "opt_lewe_atesty"],
+      "baseWholesalePrice": 215,
+      "req": {}
+    },
+    {
+      "id": "rec_portal_poczta",
+      "name": "Lorem ipsum (Produkt IT2)",
+      "desc": "Lorem ipsum dolor sit amet, consectetur adipiscing elit.",
+      "activityId": "prod_portal",
+      "tier": "medium",
+      "ingredients": [
+        { "ingredientId": "ing_portal_lacze", "amount": 1 },
+        { "ingredientId": "ing_portal_baza", "amount": 1 }
+      ],
+      "optionalIngredientIds": ["opt_etykieta_zachod", "opt_kontrola_jakosci", "opt_katalizator_norm", "opt_opakowanie_eksport", "opt_lewe_atesty"],
+      "baseWholesalePrice": 560,
+      "req": {}
+    },
+    {
+      "id": "rec_portal_pakiet",
+      "name": "Lorem ipsum (Produkt IT3)",
+      "desc": "Lorem ipsum dolor sit amet, consectetur adipiscing elit.",
+      "activityId": "prod_portal",
+      "tier": "advanced",
+      "ingredients": [
+        { "ingredientId": "ing_portal_serwery", "amount": 1 },
+        { "ingredientId": "ing_portal_licencje", "amount": 1 },
+        { "ingredientId": "ing_portal_banery", "amount": 1 }
+      ],
+      "optionalIngredientIds": ["opt_kontrola_jakosci", "opt_katalizator_norm", "opt_opakowanie_eksport", "opt_lewe_atesty"],
+      "baseWholesalePrice": 1290,
+      "req": { "minRepBranza": 35 }
     }
   ],
   "tools": [
